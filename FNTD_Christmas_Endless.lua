@@ -39,13 +39,12 @@ local ORDER = {
 	{ FREDDY, 3, 2 }, { FREDDY, 3, 3 }, { FREDDY, 3, 4 },
 	{ PAPERPALS, 2, 4 },
 }
+-- Билд это набор юнитов. Новый набор добавляется сюда, и его можно выбрать в окне.
 local BUILDS = {
-	-- Места выбирает bestSpot по ходу матча.
-	{ name = "Exit 50+", steps = ORDER },
-	-- Места посчитаны заранее: радиус четвёртого уровня, все шесть дорожек, лучшие места самым сильным,
-	-- каждый юнит в радиусе Endo. Числа: сдвиг от Exit по X и Z.
 	{
-		name = "Точный расчёт", steps = ORDER,
+		name = "Bonnie, Bouncer, Freddy", steps = ORDER,
+		-- Места посчитаны заранее: радиус четвёртого уровня, все шесть дорожек, лучшие места самым сильным,
+		-- каждый юнит в радиусе Endo. Числа: сдвиг от Exit по X и Z. Если место занято, его ищет bestSpot.
 		spots = {
 			[BOUNCER] = { { 36, 0 }, { 48, 0 } },
 			[PAPERPALS] = { { 42, 0 }, { 48, -6 } },
@@ -510,6 +509,14 @@ do
 		if saved and type(saved[key]) == type(profit[key]) then profit[key] = saved[key] end
 	end
 	if saved then profit.last, profit.at = saved.last, saved.at end
+	-- Раньше у одного набора юнитов было два билда, рекорд у них теперь общий.
+	for _, old in { "Exit 50+", "Точный расчёт" } do
+		local name = BUILDS[1].name
+		if profit.best[old] then
+			profit.best[name] = math.max(profit.best[name] or 0, profit.best[old])
+			profit.best[old] = nil
+		end
+	end
 end
 
 local function saveProfit() writeJson(FILE_PROFIT, profit) end
@@ -1343,8 +1350,9 @@ end
 -- Данные игры могут отвечать долго, поэтому читаем их в отдельном потоке.
 task.spawn(function()
 	while alive() do
-		pcall(function() countProfit(require(RS.PlayerData.ClientState).GetData()) end)
-		task.wait(5)
+		-- Спрашиваем сервер: копия данных на телефоне во время матча не обновляется.
+		pcall(function() countProfit(RS.Remotes.PlayerData.GetData:InvokeServer()) end)
+		task.wait(10)
 	end
 end)
 task.spawn(function()

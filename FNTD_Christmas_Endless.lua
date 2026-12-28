@@ -1,6 +1,6 @@
--- FNTD Christmas Endless, этап 1. Вставь весь файл в экзекутор и запусти.
+-- FNTD Christmas Endless: вставь весь файл в экзекутор и запусти.
 local SOURCE = [====[
--- FNTD: от спавна до матча Christmas Endless (этап 1, без расстановки юнитов)
+-- FNTD: фарм Christmas Endless по кругу: вход, расстановка юнитов, улучшения, новый матч.
 -- Двери и порталы заданы координатами, снятыми в самой игре.
 
 local FILE_SELF, FILE_CFG, FILE_REPORT = "FNTD_script.lua", "FNTD_config.json", "FNTD_report.txt"
@@ -24,6 +24,27 @@ local CIRCLES = { -- порталы Christmas Endless, номер = скольк
 	Vector3.new(5108, -73, 273),
 }
 
+-- Билды: каждая строка значит "нужно N таких юнитов уровня L". Берётся первая невыполненная строка,
+-- поэтому порядок строк и есть порядок покупок. Уровни считаются от 1 до 4.
+local BONNIE, BOUNCER, FREDDY, PAPERPALS, ENDO = "Rockin Bonnie", "Bouncer", "Withered Freddy", "Paperpals", "Endo"
+local BUILDS = {
+	{
+		name = "Exit 50+",
+		steps = {
+			{ BONNIE, 4, 1 }, { BONNIE, 5, 1 }, { BONNIE, 2, 2 },
+			{ BOUNCER, 1, 1 }, { FREDDY, 1, 1 }, { BONNIE, 5, 2 },
+			{ FREDDY, 2, 1 }, { FREDDY, 3, 1 }, { BOUNCER, 2, 1 },
+			{ BONNIE, 5, 4 },
+			{ PAPERPALS, 1, 1 }, { PAPERPALS, 2, 1 },
+			{ ENDO, 1, 1 }, { ENDO, 2, 1 }, { ENDO, 2, 4 },
+			{ BOUNCER, 2, 2 }, { BOUNCER, 2, 3 }, { BOUNCER, 2, 4 },
+			{ FREDDY, 3, 2 }, { FREDDY, 3, 3 }, { FREDDY, 3, 4 },
+			{ PAPERPALS, 2, 4 },
+		},
+	},
+}
+local SUPPORT = { [ENDO] = true }
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
@@ -31,6 +52,7 @@ local HttpService = game:GetService("HttpService")
 local PathfindingService = game:GetService("PathfindingService")
 local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
+local RS = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -42,14 +64,16 @@ shared_.FNTD_RUN = runId
 local function alive() return shared_.FNTD_RUN == runId end
 
 ---------------------------------------------------------------- настройки
-local cfg = { enabled = false, mode = "Naughty", mute = true }
+local cfg = { enabled = false, mode = "Naughty", mute = true, build = BUILDS[1].name }
 
 local function loadCfg()
 	if not (isfile and readfile and isfile(FILE_CFG)) then return end
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(FILE_CFG)) end)
 	if ok and type(data) == "table" then
 		cfg.enabled = data.enabled == true
-		cfg.mode = data.mode == "Nice" and "Nice" or "Naughty"
+		for _, build in BUILDS do
+			if build.name == data.build then cfg.build = build.name end
+		end
 		cfg.mute = data.mute ~= false
 	end
 end
@@ -208,6 +232,7 @@ local function currentArea(origin)
 end
 
 local function inMatch()
+	if game.PlaceId == LOBBY_PLACE then return false end
 	return #screenTexts(function(text) return text:match("^wave %d+") ~= nil end) > 0
 end
 
@@ -437,6 +462,263 @@ local function pickCircle(texts)
 	return best
 end
 
+---------------------------------------------------------------- матч: юниты
+local FILE_STATS = "FNTD_stats.txt"
+local match -- всё, что относится к текущему матчу
+
+local function currentBuild()
+	for _, build in BUILDS do
+		if build.name == cfg.build then return build end
+	end
+	return BUILDS[1]
+end
+
+local function stat(text)
+	table.insert(logLines, text)
+	if appendfile then pcall(appendfile, FILE_STATS, os.date("%H:%M:%S") .. " " .. text .. "\n") end
+end
+
+-- Точки вдоль всех дорожек, по которым идут враги. Последняя точка дорожки и есть Exit.
+local function readRoutes()
+	local points, exit = {}, nil
+	for _, folder in workspace.Map.Paths:GetChildren() do
+		local nodes = {}
+		for _, part in folder:GetChildren() do
+			local order = part.Name == "Start" and 0 or tonumber(part.Name)
+			if order and part:IsA("BasePart") then table.insert(nodes, { order = order, pos = part.Position }) end
+		end
+		table.sort(nodes, function(a, b) return a.order < b.order end)
+		for i = 2, #nodes do
+			local a, b = nodes[i - 1].pos, nodes[i].pos
+			local count = math.max(1, math.floor((b - a).Magnitude / 2))
+			for k = 1, count do table.insert(points, flat(a + (b - a) * (k / count))) end
+		end
+		if #nodes > 0 then exit = nodes[#nodes].pos end
+	end
+	return points, exit
+end
+
+-- Клетки у Exit, на которые игра разрешает ставить: пол должен лежать в папке TowerArea.
+local function readSpots(points, exit)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { workspace.Towers, workspace.Enemies, workspace.Visuals }
+	if player.Character then table.insert(ignore, player.Character) end
+	params.FilterDescendantsInstances = ignore
+	local spots = {}
+	for x = -56, 56, 2 do
+		for z = -40, 40, 2 do
+			local hit = workspace:Raycast(Vector3.new(exit.X + x, exit.Y + 3, exit.Z + z), Vector3.new(0, -25, 0), params)
+			if hit and hit.Instance.Parent.Name == "TowerArea" then
+				local spot, nearest = flat(hit.Position), math.huge
+				for _, point in points do nearest = math.min(nearest, (point - spot).Magnitude) end
+				if nearest >= 4.5 then table.insert(spots, { pos = hit.Position, flat = spot }) end
+			end
+		end
+	end
+	return spots
+end
+
+local function openMatch()
+	local points, exit = readRoutes()
+	-- Враги сходятся к Exit, поэтому считаем только конец пути.
+	local near = {}
+	for _, point in points do
+		if (point - flat(exit)).Magnitude < 60 then table.insert(near, point) end
+	end
+	local towers = require(RS.Configs.Towers)
+	return {
+		points = near, exit = exit, spots = readSpots(points, exit), bad = {}, towers = towers,
+		height = require(RS.Modules.TowerHeight), wave = -1, started = os.clock(), speedAt = 0, buyAt = 0,
+	}
+end
+
+local function myTowers(name)
+	local list = {}
+	for _, tower in workspace.Towers:GetChildren() do
+		if tower:GetAttribute("Owner") == player.UserId and (not name or tower.Name == name) then table.insert(list, tower) end
+	end
+	return list
+end
+
+local function levelOf(tower) return (tower:GetAttribute("Upgrade") or 0) + 1 end
+
+-- Чары меняют цену, поэтому спрашиваем множитель у самой игры.
+local function multi(name, what)
+	local ok, value = pcall(function() return require(RS.Modules.Enchants).GetStatMulti(player, name, what, "NOTID") end)
+	return ok and type(value) == "number" and value or 1
+end
+
+local function inHotbar(name)
+	for _, slot in playerGui.Placement.Hotbar.Main:GetChildren() do
+		if slot:IsA("ImageButton") and slot.TowerName.Value == name then return true end
+	end
+	return false
+end
+
+local function towerPos(tower)
+	local root = tower.PrimaryPart or tower:FindFirstChild("HumanoidRootPart") or tower:FindFirstChildWhichIsA("BasePart", true)
+	return root and flat(root.Position) or nil
+end
+
+local function hitboxSize(tower)
+	local box = tower:FindFirstChild("Hitbox")
+	return box and math.max(box.Size.X, box.Size.Z) or 5
+end
+
+local function bestSpot(name)
+	local taken, size = {}, 5
+	for _, tower in workspace.Towers:GetChildren() do
+		local pos = towerPos(tower)
+		if pos then table.insert(taken, { pos = pos, size = hitboxSize(tower), support = SUPPORT[tower.Name] }) end
+		if tower.Name == name then size = hitboxSize(tower) end
+	end
+	local range = match.towers[name].Upgrades[1].Range * multi(name, "Range")
+	local best, bestScore
+	for index, spot in match.spots do
+		local free = not match.bad[index]
+		for _, other in taken do
+			local apart = other.pos - spot.flat
+			if math.max(math.abs(apart.X), math.abs(apart.Z)) < (other.size + size) / 2 + 0.3 then free = false end
+		end
+		if free then
+			local score = 0
+			if SUPPORT[name] then
+				-- Поддержка: в радиусе должно быть как можно больше юнитов, ещё не усиленных первой.
+				for _, other in taken do
+					if not other.support and (other.pos - spot.flat).Magnitude < range - 1 then
+						local covered = false
+						for _, helper in taken do
+							if helper.support and (helper.pos - other.pos).Magnitude < range - 1 then covered = true end
+						end
+						score += covered and 30 or 100
+					end
+				end
+			else
+				for _, point in match.points do
+					if (point - spot.flat).Magnitude < range - 1 then score += 1 end
+				end
+			end
+			score -= (spot.flat - flat(match.exit)).Magnitude * 0.05
+			if not best or score > bestScore then best, bestScore = index, score end
+		end
+	end
+	return best
+end
+
+-- Первая невыполненная строка билда: что купить и сколько это стоит.
+local function nextBuy()
+	for _, line in currentBuild().steps do
+		local name, count, level = line[1], line[2], line[3]
+		local config = match.towers[name]
+		if config and inHotbar(name) then
+			local mine = myTowers(name)
+			count = math.min(count, config.Max or count)
+			if #mine < count then
+				return { name = name, price = config.PlacePrice * multi(name, "Cost") }
+			end
+			table.sort(mine, function(a, b) return levelOf(a) > levelOf(b) end)
+			for i = 1, count do
+				local now = levelOf(mine[i])
+				if now < level and config.Upgrades[now + 1] then
+					return { name = name, tower = mine[i], level = now + 1, price = config.Upgrades[now + 1].Price * multi(name, "Cost") }
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function place(name)
+	local index = bestSpot(name)
+	if not index then return false end
+	local pos, before = match.spots[index].pos, #myTowers(name)
+	RS.Remotes.Towers.SummonTower:FireServer(name, CFrame.new(pos.X, pos.Y + match.height.RootAboveFloor(name), pos.Z))
+	if waitUntil(3, function() return #myTowers(name) > before end) then
+		stat(("поставлен %s %.0f,%.0f"):format(name, pos.X, pos.Z))
+		return true
+	end
+	match.bad[index] = true
+	stat(("не встал %s %.0f,%.0f"):format(name, pos.X, pos.Z))
+	return false
+end
+
+local function upgrade(buy)
+	local before = levelOf(buy.tower)
+	RS.Remotes.Towers.Upgrade:FireServer(buy.tower)
+	if waitUntil(3, function() return buy.tower.Parent == nil or levelOf(buy.tower) > before end) then
+		stat(("улучшен %s до %d"):format(buy.name, buy.level))
+	else
+		stat(("не улучшился %s до %d за %.0f"):format(buy.name, buy.level, buy.price))
+	end
+end
+
+local function keepSpeed()
+	if os.clock() < match.speedAt then return end
+	match.speedAt = os.clock() + 4
+	local speed = require(RS.Shared.GameSpeed)
+	if speed.Unlocked() and speed.Get() ~= speed.FAST then RS.Remotes.Main.Speed:FireServer("Toggle") end
+end
+
+-- Следующую волну зовём раньше, только когда на поле никого нет.
+local function skipWave()
+	local prompt = playerGui.Top:FindFirstChild("SkipWave")
+	if prompt and prompt.Visible and prompt.Yes.Visible and #workspace.Enemies:GetChildren() == 0 and firesignal then
+		firesignal(prompt.Yes.MouseButton1Click)
+	end
+end
+
+-- Roblox отключает за 20 минут без ввода, а матч может идти дольше.
+local activeAt = 0
+local function stayActive()
+	if os.clock() - activeAt < 240 then return end
+	activeAt = os.clock()
+	local _, humanoid = rootPart()
+	if humanoid then humanoid.Jump = true end
+	pcall(function()
+		local input = game:GetService("VirtualInputManager")
+		input:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+		task.wait(0.05)
+		input:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+	end)
+end
+
+local function playMatch()
+	match = match or openMatch()
+	local wave, health, money = RS.Values.Wave.Value, RS.Values.BaseHealth.Value, player.Money.Value
+	if wave ~= match.wave then
+		match.wave = wave
+		stat(("волна %s, база %s, деньги %.0f, юнитов %d, врагов %d, %.0f с"):format(
+			tostring(wave), tostring(health), money, #myTowers(), #workspace.Enemies:GetChildren(), os.clock() - match.started))
+	end
+	stayActive()
+	keepSpeed()
+	skipWave()
+	local buy = nextBuy()
+	status(("Волна %s, база %s. %s"):format(tostring(wave), tostring(health),
+		buy and ("Коплю на %s%s: %.0f"):format(buy.name, buy.tower and " ур. " .. buy.level or "", buy.price) or "Билд собран"))
+	if buy and money >= buy.price and os.clock() > match.buyAt then
+		if buy.tower then upgrade(buy) else place(buy.name) end
+		match.buyAt = os.clock() + 0.4
+	else
+		task.wait(0.4)
+	end
+end
+
+local function finished()
+	local screen = playerGui:FindFirstChild("Completed")
+	return screen ~= nil and screen:FindFirstChild("PlayAgain") ~= nil and screen.PlayAgain.Visible
+end
+
+local function playAgain()
+	stat(("МАТЧ ОКОНЧЕН: волна %s, %.0f с, билд %s"):format(tostring(RS.Values.Wave.Value), match and os.clock() - match.started or 0, cfg.build))
+	match = nil
+	status("Матч окончен, начинаю новый")
+	press(function() return finished() and playerGui.Completed.PlayAgain.Yes or nil end, function() return not finished() end)
+	-- Если повтор не начался, игра сама вернёт в лобби, и скрипт дойдёт до портала заново.
+	waitUntil(20, function() return not finished() end)
+end
+
 ---------------------------------------------------------------- шаги
 local function chooseMode()
 	local wanted = cfg.mode
@@ -487,10 +769,8 @@ end
 
 local function step()
 	if modeDialog() then return chooseMode() end
-	if inMatch() then
-		status("В матче. Юнитов пока ставишь сам")
-		return task.wait(2)
-	end
+	if game.PlaceId ~= LOBBY_PLACE and finished() then return playAgain() end
+	if inMatch() then return playMatch() end
 	if startButton() then return pressStart() end
 	local root = rootPart()
 	if not root then
@@ -616,12 +896,11 @@ local function buildGui()
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
 	}, window)
 
-	local toggle, naughty, nice
+	local toggle, choose
 	local function refresh()
 		toggle.Text = cfg.enabled and "Стоп" or "Старт"
 		toggle.BackgroundColor3 = cfg.enabled and RED or GREEN
-		naughty.BackgroundColor3 = cfg.mode == "Naughty" and RED or GREY
-		nice.BackgroundColor3 = cfg.mode == "Nice" and GREEN or GREY
+		choose.Text = "Билд: " .. cfg.build
 	end
 	toggle = button("", 10, 38, 230, function()
 		cfg.enabled = not cfg.enabled
@@ -633,13 +912,17 @@ local function buildGui()
 			status("Остановлен")
 		end
 	end)
-	local function setMode(mode)
-		cfg.mode = mode
+	-- Каждое нажатие переключает на следующий билд.
+	choose = button("", 10, 80, 230, function()
+		for i, build in BUILDS do
+			if build.name == cfg.build then
+				cfg.build = BUILDS[i % #BUILDS + 1].name
+				break
+			end
+		end
 		saveCfg()
 		refresh()
-	end
-	naughty = button("Naughty", 10, 80, 112, function() setMode("Naughty") end)
-	nice = button("Nice", 128, 80, 112, function() setMode("Nice") end)
+	end)
 
 	local sound
 	local function showSound() sound.Text = cfg.mute and "Звук: выкл" or "Звук: вкл" end
@@ -690,7 +973,7 @@ applySound()
 if not canResume then
 	status("Экзекутор не продолжит скрипт сам после загрузки матча: положи файл в папку autoexec")
 else
-	status(cfg.enabled and "Продолжаю" or "Выбери режим и нажми «Старт»")
+	status(cfg.enabled and "Продолжаю" or "Выбери билд и нажми «Старт»")
 end
 
 task.spawn(function()

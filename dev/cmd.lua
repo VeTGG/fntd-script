@@ -41,19 +41,28 @@ local function dump(value, depth)
 	end
 	return "{" .. table.concat(parts, ", ") .. "}"
 end
-for _, item in player.leaderstats:GetChildren() do add("LS " .. item.Name .. " " .. tostring(item.Value)) end
-job("Data", function()
+local function snapshot()
 	local data = require(RS.PlayerData.ClientState).GetData()
+	return ("%s волна %s печеньки %s подарки %s опыт %s endless %s"):format(os.date("%X"), tostring(RS.Values.Wave.Value),
+		tostring(data.Cookies), dump(data.Presents, 1), tostring(data.ChristmasXP), dump(data.Endless, 1))
+end
+job("Прибыль", function()
+	local first = snapshot()
+	task.wait(45)
+	return first .. "\n" .. snapshot() .. "\n" .. dump(RS.Values:GetAttributes(), 1)
+end)
+job("Награды", function()
+	local misc = require(RS.Configs.Misc)
 	local lines = {}
-	for key, item in data do table.insert(lines, tostring(key) .. " = " .. dump(item, 2):sub(1, 700)) end
+	for key, item in misc do table.insert(lines, tostring(key) .. " = " .. (key == "EndlessRewards" and dump(item[20], 1) or type(item))) end
 	return table.concat(lines, "\n")
 end)
-job("Currencies", function() return dump(require(RS.Shared.Config.Currencies), 1) end)
-job("Places", function() return dump(require(RS.Shared.Places), 1) end)
-for _, obj in { RS.PlayerData.ClientState, player.PlayerScripts.AutoRejoinClient, player.PlayerGui.Endless.Client, player.PlayerScripts.UI.Top } do
-	job(obj.Name, function() return (decompile(obj):gsub("\n%s*%-%- upvalues[^\n]*", ""):gsub("\n%s*\n", "\n"):sub(1, 9000)) end)
-end
-local deadline = os.clock() + 20
+job("Функции", function()
+	return ("request %s http_request %s ErrorCode %s identity %s"):format(tostring(request), tostring(http_request), tostring(game:GetService("GuiService"):GetErrorCode()), tostring(getthreadidentity and getthreadidentity()))
+end)
+job("Подарки", function() return dump(require(RS.Shared.Config.Christmas), 1):sub(1, 3000) end)
+job("NaughtyNice", function() return (decompile(player.PlayerGui.NaughtyNice.Client):gsub("\n%s*%-%- upvalues[^\n]*", ""):sub(1, 2500)) end)
+local deadline = os.clock() + 55
 repeat task.wait(0.2) until waiting == 0 or os.clock() > deadline
 add("НЕ ДОЖДАЛСЯ " .. waiting)
 local text = table.concat(out, "\n")

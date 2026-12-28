@@ -11,36 +11,44 @@ if game.PlaceId == 105214520989640 then
 end
 local player = game.Players.LocalPlayer
 local scripts, gui, RS = player.PlayerScripts, player.PlayerGui, game.ReplicatedStorage
-local out, began = {}, os.clock()
-local function show() setclipboard("DEVOUT " .. SHA:sub(1, 4) .. " " .. table.concat(out, "\n")) end
+local out = {}
+local function add(text) table.insert(out, text) end
 
 -- Таблицы настроек целиком, без функций.
 local function dump(value, depth)
-	if type(value) ~= "table" then return typeof(value) == "string" and '"' .. value .. '"' or tostring(value) end
+	if type(value) ~= "table" then return tostring(value) end
 	if depth > 6 then return "{…}" end
 	local parts = {}
 	for key, item in value do
-		if type(item) ~= "function" then table.insert(parts, tostring(key) .. "=" .. dump(item, depth + 1)) end
+		if type(item) ~= "function" then table.insert(parts, tostring(key) .. ":" .. dump(item, depth + 1)) end
 	end
-	return "{" .. table.concat(parts, ",") .. "}"
+	return "{" .. table.concat(parts, ", ") .. "}"
 end
-for i = 1, 5 do
-	local slot = gui.Placement.Hotbar.Main:FindFirstChild(tostring(i))
-	local names = {}
-	for _, obj in slot and slot:GetDescendants() or {} do
-		if obj:IsA("TextLabel") then table.insert(names, obj.Name .. "=" .. obj.Text) end
+
+add("WAVE " .. RS.Values.Wave.Value .. " HP " .. RS.Values.BaseHealth.Value .. " MONEY " .. player.Money.Value)
+local ok, towers = pcall(require, RS.Configs.Towers)
+add("CFG " .. tostring(ok))
+for _, slot in gui.Placement.Hotbar.Main:GetChildren() do
+	if slot:IsA("ImageButton") then
+		local name = slot.TowerName.Value
+		add("SLOT " .. slot.LayoutOrder .. " " .. slot.Name .. " [" .. name .. "] " .. (ok and dump(towers[name], 1) or ""))
 	end
-	table.insert(out, "SLOT " .. i .. " " .. table.concat(names, "; ") .. " " .. dump(slot and slot:GetAttributes() or {}, 1))
 end
-local spawnPart = workspace.Map:FindFirstChild("Spawn")
-table.insert(out, "MAP " .. #workspace.Map.TowerArea:GetDescendants() .. " paths " .. #workspace.Map.Paths:GetDescendants() .. " spawn " .. tostring(spawnPart and spawnPart.ClassName))
-show()
-for _, obj in { scripts.Placement, scripts.UI.Upgrades, scripts.UI.Hotbar, gui.Top.SkipWave.Client, scripts.SpeedButton, gui.Completed.Client } do
+for _, item in { RS.Configs.Game.ChristmasEndless, RS.Shared.GameSpeed } do
+	local good, value = pcall(require, item)
+	add(item.Name .. " " .. (good and dump(value, 1):sub(1, 5000) or tostring(value)))
+end
+local waiting = 0
+for _, obj in { scripts.UI.Upgrades, gui.Top.SkipWave.Client, scripts.SpeedButton, gui.Completed.Client, RS.Modules.TowerHeight } do
+	waiting += 1
 	task.spawn(function()
-		local ok, text = pcall(decompile, obj)
-		table.insert(out, ("===== %s %.1f с"):format(obj:GetFullName(), os.clock() - began))
-		table.insert(out, ok and (text:gsub("\n%s*\n", "\n"):gsub("    ", " ")) or "нет: " .. tostring(text))
-		pcall(writefile, "FNTD_dump.txt", table.concat(out, "\n"))
-		show()
+		local good, text = pcall(decompile, obj)
+		text = good and text:gsub("\n%s*%-%- upvalues[^\n]*", ""):gsub("\n%s*\n", "\n") or "нет " .. tostring(text)
+		add("===== " .. obj.Name .. "\n" .. text)
+		waiting -= 1
 	end)
 end
+local deadline = os.clock() + 25
+repeat task.wait(0.2) until waiting == 0 or os.clock() > deadline
+add("НЕ ДОЖДАЛСЯ " .. waiting)
+setclipboard("DEVOUT " .. SHA:sub(1, 4) .. " " .. table.concat(out, "\n"))

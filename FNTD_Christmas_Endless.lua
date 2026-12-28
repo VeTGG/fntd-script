@@ -86,7 +86,7 @@ local function alive() return shared_.FNTD_RUN == runId end
 ---------------------------------------------------------------- настройки
 local cfg = {
 	enabled = false, mode = "Naughty", build = BUILDS[1].name,
-	mute = true, speed = true, skip = true, rejoin = true, restart = true, web = "",
+	mute = true, speed = true, skip = true, rejoin = true, restart = true, site = true, web = "",
 }
 
 local function readJson(file)
@@ -104,7 +104,7 @@ end
 local function loadCfg()
 	local data = readJson(FILE_CFG) or {}
 	cfg.enabled = data.enabled == true
-	for _, key in { "mute", "speed", "skip", "rejoin", "restart" } do
+	for _, key in { "mute", "speed", "skip", "rejoin", "restart", "site" } do
 		if data[key] ~= nil then cfg[key] = data[key] == true end
 	end
 	if type(data.web) == "string" then cfg.web = data.web end
@@ -503,7 +503,7 @@ local function pickCircle(texts)
 end
 
 ---------------------------------------------------------------- прибыль
-local profit = { seconds = 0, cookies = 0, matches = 0, presents = {}, best = {} }
+local profit = { seconds = 0, cookies = 0, matches = 0, presents = {}, best = {}, hours = {} }
 do
 	local saved = readJson(FILE_PROFIT)
 	for key in profit do
@@ -516,17 +516,43 @@ local function saveProfit() writeJson(FILE_PROFIT, profit) end
 
 local function resetProfit()
 	profit.seconds, profit.cookies, profit.matches, profit.presents = 0, 0, 0, {}
+	profit.hours = {}
 	saveProfit()
+end
+
+-- Печеньки по часам за последние двое суток, для графика.
+local function addHour(gained)
+	local hour = tostring(math.floor(os.time() / 3600))
+	profit.hours[hour] = (profit.hours[hour] or 0) + gained
+	for key in profit.hours do
+		if tonumber(key) <= tonumber(hour) - 48 then profit.hours[key] = nil end
+	end
+end
+
+-- Награды Endless лежат в data.Endless и начисляются при входе в лобби. Считаем их сразу.
+local function pendingRewards(data)
+	local cookies, presents = 0, {}
+	for _, run in type(data.Endless) == "table" and data.Endless or {} do
+		for _, reward in type(run) == "table" and type(run.Rewards) == "table" and run.Rewards or {} do
+			cookies += tonumber(tostring(reward):match("^Cookies_(%d+)$")) or 0
+			local key, amount = tostring(reward):match("^Present_(.+)_(%d+)$")
+			if key then presents[key] = (presents[key] or 0) + tonumber(amount) end
+		end
+	end
+	return cookies, presents
 end
 
 -- Считаем только прирост: покупки и открытые подарки прибыль не уменьшают.
 local function countProfit(data)
-	local now = { cookies = tonumber(data.Cookies) or 0, presents = {} }
+	local waiting, waitingPresents = pendingRewards(data)
+	local now = { cookies = (tonumber(data.Cookies) or 0) + waiting, presents = {} }
 	local presents = type(data.Presents) == "table" and data.Presents or {}
-	for _, present in PRESENTS do now.presents[present.key] = tonumber(presents[present.key]) or 0 end
+	for _, present in PRESENTS do now.presents[present.key] = (tonumber(presents[present.key]) or 0) + (waitingPresents[present.key] or 0) end
 	local last = profit.last
 	if last then
-		profit.cookies += math.max(0, now.cookies - (last.cookies or now.cookies))
+		local gained = math.max(0, now.cookies - (last.cookies or now.cookies))
+		profit.cookies += gained
+		addHour(gained)
 		for key, amount in now.presents do
 			local before = last.presents and last.presents[key] or 0
 			profit.presents[key] = (profit.presents[key] or 0) + math.max(0, amount - before)
@@ -842,9 +868,12 @@ local function playAgain()
 	match = nil
 	profit.matches += 1
 	saveProfit()
-	status("Матч окончен, начинаю новый")
+	status("Матч окончен, иду в лобби за наградами")
+	-- Печеньки и подарки игра начисляет только при входе в лобби, поэтому повтор на месте не нажимаем.
+	RS.Remotes.Main.Leave:FireServer()
+	if waitUntil(25, function() return not finished() end) then return end
+	status("В лобби не пустило, начинаю новый матч")
 	press(function() return finished() and playerGui.Completed.PlayAgain.Yes or nil end, function() return not finished() end)
-	-- Если повтор не начался, игра сама вернёт в лобби, и скрипт дойдёт до портала заново.
 	waitUntil(20, function() return not finished() end)
 end
 
@@ -971,26 +1000,42 @@ local function watchMatch()
 		lastInMatch = os.clock()
 	elseif os.clock() - lastInMatch > 600 then
 		lastInMatch = os.clock()
-		toLobby("10 минут нет матча")
+		stat("10 минут нет матча, захожу заново")
+		-- Пока соединение живо, телепорт из скрипта не срабатывает: из матча выходим кнопкой игры, из лобби отключаемся.
+		if game.PlaceId == LOBBY_PLACE then player:Kick("Скрипт заходит заново") else RS.Remotes.Main.Leave:FireServer() end
 	end
 end
 
 ---------------------------------------------------------------- страница в браузере
-local sentAt = 0
+-- Цифры уходят на ntfy.sh под случайным кодом. Код создаётся на телефоне и виден только в ссылке на сайт.
+local SITE = "https://vetgg.github.io/fntd-script/#"
+local SEND_EVERY = 420 -- ntfy.sh принимает до 250 сообщений в сутки
+local sentAt = -math.huge
+
+local function siteLink()
+	if not cfg.web:find("^fntd%-%x+$") then
+		cfg.web = "fntd-" .. HttpService:GenerateGUID(false):gsub("%-", ""):lower()
+		saveCfg()
+	end
+	return SITE .. cfg.web
+end
+
 local function sendWeb()
 	local send = request or http_request
-	if not send or cfg.web == "" or os.clock() - sentAt < 60 then return end
+	if not send or not cfg.site or os.clock() - sentAt < SEND_EVERY then return end
 	sentAt = os.clock()
+	siteLink()
 	local presents = {}
 	for _, present in PRESENTS do presents[present.title] = profit.presents[present.key] or 0 end
-	pcall(send, {
-		Url = cfg.web, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+	local ok, err = pcall(send, {
+		Url = "https://ntfy.sh/" .. cfg.web, Method = "POST", Headers = { ["Content-Type"] = "text/plain" },
 		Body = HttpService:JSONEncode({
-			seconds = profit.seconds, cookies = profit.cookies, perHour = math.floor(perHour()), matches = profit.matches,
-			presents = presents, best = profit.best, build = cfg.build, enabled = cfg.enabled,
-			wave = match and match.wave or 0, status = lastStatus or "",
+			at = os.time(), seconds = profit.seconds, cookies = profit.cookies, perHour = math.floor(perHour()), matches = profit.matches,
+			presents = presents, best = profit.best, build = cfg.build, enabled = cfg.enabled, hours = profit.hours,
+			wave = match and match.wave or 0, health = match and RS.Values.BaseHealth.Value or 0,
 		}),
 	})
+	if not ok then stat("сайт: не отправилось, " .. tostring(err)) end
 end
 
 ---------------------------------------------------------------- отчёт для настройки
@@ -1101,6 +1146,12 @@ local function buildGui()
 		BackgroundColor3 = COLORS.back, Active = true, ClipsDescendants = true,
 	}, screen)
 	round(window, 14, COLORS.line)
+	-- На низком экране телефона окно уменьшается, чтобы влезть целиком.
+	local scale = make("UIScale", {}, window)
+	pcall(function()
+		local room = workspace.CurrentCamera.ViewportSize.Y - GuiService:GetGuiInset().Y - 12
+		scale.Scale = math.clamp(room / HEIGHT, 0.6, 1)
+	end)
 
 	local title = label(window, "FNTD Christmas Endless", 14, 0, 230, 38, 15, COLORS.gold, { Font = Enum.Font.GothamBold, Active = true })
 
@@ -1196,7 +1247,7 @@ local function buildGui()
 
 	-- Настройки
 	local options = make("ScrollingFrame", {
-		Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(WIDTH, HEIGHT - 82), CanvasSize = UDim2.fromOffset(0, 282),
+		Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(WIDTH, HEIGHT - 82), CanvasSize = UDim2.fromOffset(0, 292),
 		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
 	}, pages["Настройки"])
 	local function option(row, text, key, changed)
@@ -1220,27 +1271,18 @@ local function buildGui()
 	option(2, "Скорость 1.5x", "speed")
 	option(3, "Пропускать волны", "skip")
 	option(4, "Автозаход после вылета", "rejoin")
-	option(5, "Новый матч после 190-й", "restart")
-	local web = card(options, 10, 180, 278, 54)
-	label(web, "Ссылка для страницы в браузере", 10, 3, 258, 18, 12, COLORS.dim)
-	local box = make("TextBox", {
-		Text = cfg.web, PlaceholderText = "https://script.google.com/...", Position = UDim2.fromOffset(8, 23), Size = UDim2.fromOffset(262, 25),
-		BackgroundColor3 = COLORS.back, TextColor3 = COLORS.text, TextSize = 11, Font = Enum.Font.Gotham,
-		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, ClipsDescendants = true,
-	}, web)
-	round(box, 6)
-	box.FocusLost:Connect(function()
-		local url = box.Text:gsub("%s", "")
-		-- Данные уходят только на страницу Google Apps Script.
-		if url ~= "" and not url:find("^https://script%.google%.com/macros/s/[%w_%-]+/exec$") then
-			box.Text = cfg.web
-			return status("Ссылка должна быть вида https://script.google.com/macros/s/…/exec")
+	option(5, "Новый матч после 190-й волны", "restart")
+	option(6, "Отправлять цифры на сайт", "site")
+	button(options, "Скопировать ссылку на сайт", 10, 216, 278, 30, COLORS.red, function()
+		local copy = setclipboard or toclipboard
+		if copy and pcall(copy, siteLink()) then
+			status("Ссылка на сайт скопирована. Первые цифры появятся через несколько минут")
+		else
+			status(siteLink())
 		end
-		cfg.web = url
-		box.Text = url
-		saveCfg()
+		show("Фарм")
 	end)
-	button(options, "Отчёт для настройки", 10, 242, 278, 30, COLORS.card, function()
+	button(options, "Отчёт для настройки", 10, 252, 278, 30, COLORS.card, function()
 		local ok, err = pcall(makeReport)
 		if not ok then status("Ошибка отчёта: " .. tostring(err)) end
 	end)

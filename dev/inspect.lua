@@ -1,4 +1,4 @@
--- Отладка: показывает на экране таблички и объекты вокруг персонажа. Ничего в игре не меняет.
+-- Отладка: показывает на экране зоны касания, порталы и круги с их координатами. Ничего в игре не меняет.
 local player = game:GetService("Players").LocalPlayer
 local root = player.Character.HumanoidRootPart
 local seen, items = {}, {}
@@ -28,13 +28,16 @@ end
 for _, box in { workspace, player.PlayerGui } do
 	for _, obj in box:GetDescendants() do
 		local ok, err = pcall(function()
-			local world = obj:FindFirstAncestorWhichIsA("BillboardGui") or obj:FindFirstAncestorWhichIsA("SurfaceGui")
-			if obj:IsA("TextLabel") and world and obj.Text ~= "" and #obj.Text < 40 and not obj.Text:find("Wins") then
-				add("T " .. obj.Text .. (world.Enabled and obj.Visible and "" or " (off)"), obj)
+			if obj:IsA("TextLabel") and (obj.Text:match("^%d/%d$") or obj.Text:lower() == "endless" or obj.Text == "Santa's Shop") then
+				add("T " .. obj.Text, obj)
 			end
-			local name = obj.Name:lower()
-			if box == workspace and not name:find("christmas stuff") and not name:find("xmas") and (obj:IsA("ProximityPrompt") or obj:IsA("TouchTransmitter") or name:find("christ") or name:find("endless") or name:find("lobby") or name:find("teleport")) then
-				add("N " .. obj.Parent.Name .. "/" .. obj.Name .. ":" .. obj.ClassName, obj)
+			if obj:IsA("ProximityPrompt") or obj:IsA("TouchTransmitter") then
+				local model = obj:FindFirstAncestorWhichIsA("Model")
+				if model and model:FindFirstChildOfClass("Humanoid") then return end
+				add((obj:GetFullName():gsub("^Workspace%.", ""):gsub("%.TouchInterest$", "")), obj)
+			end
+			if obj:IsA("BasePart") and obj.Name:lower():find("spawn") or obj.Name:lower():find("teleport") or obj.Name:find("Endless$") then
+				add("N " .. obj:GetFullName():gsub("^Workspace%.", ""), obj)
 			end
 		end)
 		if not ok then warn(err) end
@@ -54,7 +57,7 @@ page.Size, page.TextSize, page.TextWrapped = UDim2.fromScale(1, 1), 10, true
 page.TextXAlignment, page.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
 page.BackgroundColor3, page.TextColor3 = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 page.Parent, screen.Parent = screen, gethui and gethui() or player.PlayerGui
-local from, PAGE = 1, 1350
+local from, PAGE = 1, 1500
 page.Text = text:sub(from, from + PAGE - 1)
 page.Activated:Connect(function() -- касание листает, после последней страницы закрывает
 	from += PAGE

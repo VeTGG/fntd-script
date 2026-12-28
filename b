@@ -14,9 +14,10 @@ button.Parent, screen.Parent = screen, gethui()
 button.Activated:Connect(function()
 	button.Text = "..."
 	local ok, err = pcall(function()
-		-- Лента коммитов не кэшируется, поэтому всегда берётся последняя версия.
-		local feed = game:HttpGet(("https://github.com/%s/commits/%s.atom"):format(REPO, BRANCH))
-		local sha = feed:match("Commit/(%x+)")
+		-- Список веток git не кэшируется, поэтому всегда берётся последняя версия.
+		local refs = game:HttpGet(("https://github.com/%s.git/info/refs?service=git-upload-pack"):format(REPO))
+		local at = refs:find("refs/heads/" .. BRANCH, 1, true)
+		local sha = refs:sub(at - 41, at - 2)
 		local code = game:HttpGet(("https://raw.githubusercontent.com/%s/%s/dev/cmd.lua"):format(REPO, sha))
 		shared.FNTD_SHA = sha
 		local run, problem = loadstring(code)

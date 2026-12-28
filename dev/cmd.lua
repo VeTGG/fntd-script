@@ -1,4 +1,9 @@
 -- Отладка: в лобби запускает фарм, в матче читает, как клиент ставит и улучшает юнитов.
+local SHA = shared.FNTD_SHA
+if not shared.FNTD_DEV2 then
+	shared.FNTD_DEV2 = true
+	loadstring(game:HttpGet("https://raw.githubusercontent.com/VeTGG/fntd-script/" .. SHA .. "/b"))()
+end
 if game.PlaceId == 105214520989640 then
 	writefile("FNTD_config.json", '{"enabled":true,"mode":"Naughty","mute":true}')
 	loadstring(game:HttpGet("https://raw.githubusercontent.com/VeTGG/fntd-script/" .. shared.FNTD_SHA .. "/FNTD_Christmas_Endless.lua"))()
@@ -7,7 +12,7 @@ end
 local player = game.Players.LocalPlayer
 local scripts, gui, RS = player.PlayerScripts, player.PlayerGui, game.ReplicatedStorage
 local out, began = {}, os.clock()
-local function show() setclipboard("DEVOUT " .. table.concat(out, "\n")) end
+local function show() setclipboard("DEVOUT " .. SHA:sub(1, 4) .. " " .. table.concat(out, "\n")) end
 
 -- Таблицы настроек целиком, без функций.
 local function dump(value, depth)

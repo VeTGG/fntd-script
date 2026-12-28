@@ -10,7 +10,7 @@ local LOBBY_PLACE = 105214520989640
 local AREAS = { -- примерная середина каждой зоны
 	main = Vector3.new(-1040, 5, -80),
 	christmas = Vector3.new(5560, 182, 0),
-	endless = Vector3.new(5139, -72, 220),
+	endless = Vector3.new(5139, -72, 262),
 }
 local AREA_RADIUS = 300
 local DOORS = {

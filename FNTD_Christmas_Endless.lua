@@ -120,9 +120,14 @@ end
 
 local function running() return alive() and cfg.enabled end
 
+-- Отметка "скрипт жив": если её долго нет, главный цикл перезапускается.
+local beatAt = os.clock()
+local function beat() beatAt = os.clock() end
+
 local function waitUntil(seconds, check)
 	local deadline = os.clock() + seconds
 	repeat
+		beat()
 		if not running() then return false end
 		if check() then return true end
 		task.wait(0.2)
@@ -320,6 +325,7 @@ local function stepTo(target, timeout, stop)
 	-- Прогресс считаем по расстоянию до цели: скольжение вдоль стола не считается.
 	local closest, lastProgress = math.huge, os.clock()
 	while os.clock() < deadline do
+		beat()
 		local root, humanoid = rootPart()
 		if not root or not running() or (stop and stop()) then return "stop" end
 		local pos = root.Position
@@ -528,7 +534,7 @@ local function openMatch()
 	end
 	local towers = require(RS.Configs.Towers)
 	return {
-		points = near, exit = exit, spots = readSpots(points, exit), bad = {}, towers = towers,
+		points = near, exit = exit, spots = readSpots(points, exit), bad = {}, multi = {}, towers = towers,
 		height = require(RS.Modules.TowerHeight), wave = -1, started = os.clock(), speedAt = 0, buyAt = 0,
 	}
 end
@@ -543,10 +549,19 @@ end
 
 local function levelOf(tower) return (tower:GetAttribute("Upgrade") or 0) + 1 end
 
--- Чары меняют цену, поэтому спрашиваем множитель у самой игры.
+-- Чары меняют цену и радиус, множитель даёт сама игра. Её функция может зависнуть, поэтому ждём не дольше 2 секунд.
 local function multi(name, what)
-	local ok, value = pcall(function() return require(RS.Modules.Enchants).GetStatMulti(player, name, what, "NOTID") end)
-	return ok and type(value) == "number" and value or 1
+	local key = name .. what
+	if not match.multi[key] then
+		local value
+		task.spawn(function()
+			pcall(function() value = require(RS.Modules.Enchants).GetStatMulti(player, name, what, "NOTID") end)
+		end)
+		waitUntil(2, function() return value ~= nil end)
+		match.multi[key] = type(value) == "number" and value or 1
+		stat(("множитель %s %s: %s"):format(name, what, tostring(value)))
+	end
+	return match.multi[key]
 end
 
 local function inHotbar(name)
@@ -976,8 +991,9 @@ else
 	status(cfg.enabled and "Продолжаю" or "Выбери билд и нажми «Старт»")
 end
 
-task.spawn(function()
+local function mainLoop()
 	while alive() do
+		beat()
 		if cfg.enabled then
 			local ok, err = pcall(step)
 			if not ok then
@@ -986,6 +1002,19 @@ task.spawn(function()
 			end
 		end
 		task.wait(0.3)
+	end
+end
+
+local worker = task.spawn(mainLoop)
+task.spawn(function()
+	while alive() do
+		task.wait(5)
+		if os.clock() - beatAt > 60 then
+			stat("скрипт завис, перезапускаю цикл")
+			pcall(task.cancel, worker)
+			beat()
+			worker = task.spawn(mainLoop)
+		end
 	end
 end)
 ]====]

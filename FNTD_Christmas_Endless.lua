@@ -282,8 +282,8 @@ end
 ---------------------------------------------------------------- ходьба
 local function flat(v) return Vector3.new(v.X, 0, v.Z) end
 
-local function findPath(from, to)
-	local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+local function findPath(from, to, radius)
+	local path = PathfindingService:CreatePath({ AgentRadius = radius, AgentHeight = 5, AgentCanJump = true })
 	local ok = pcall(function() path:ComputeAsync(from, to) end)
 	if ok and path.Status == Enum.PathStatus.Success then return path:GetWaypoints() end
 	return nil
@@ -291,18 +291,21 @@ end
 
 -- Идёт по прямой к точке. Результат: "arrived", "moved" (игра перенесла персонажа), "stop" или "stuck".
 local function stepTo(target, timeout, stop)
-	local deadline, lastOrder, last, lastProgress = os.clock() + timeout, -1, nil, os.clock()
+	local deadline, lastOrder, last = os.clock() + timeout, -1, nil
+	-- Прогресс считаем по расстоянию до цели: скольжение вдоль стола не считается.
+	local closest, lastProgress = math.huge, os.clock()
 	while os.clock() < deadline do
 		local root, humanoid = rootPart()
 		if not root or not running() or (stop and stop()) then return "stop" end
 		local pos = root.Position
 		if last and (pos - last).Magnitude > 40 then return "moved" end
-		if flat(pos - target).Magnitude < 2.5 then return "arrived" end
-		if not last or flat(pos - last).Magnitude > 0.3 then
-			lastProgress = os.clock()
-		elseif os.clock() - lastProgress > 1.5 then
+		local left = flat(pos - target).Magnitude
+		if left < 2.5 then return "arrived" end
+		if left < closest - 0.5 then
+			closest, lastProgress = left, os.clock()
+		elseif os.clock() - lastProgress > 1 then
 			humanoid.Jump = true
-			if os.clock() - lastProgress > 4 then return "stuck" end
+			if os.clock() - lastProgress > 2.5 then return "stuck" end
 		end
 		last = pos
 		if os.clock() - lastOrder > 1 then
@@ -335,28 +338,54 @@ local function groundUnder(pos, origin)
 	return spots
 end
 
-local function walkTo(pos, stop)
-	local root = rootPart()
-	if not root then return "stop" end
-	local origin = root.Position
-	local spots = groundUnder(pos, origin)
+local function route(from, pos)
+	local spots = groundUnder(pos, from)
 	table.insert(spots, 1, pos)
-	for _, spot in spots do
-		local waypoints = findPath(origin, spot)
-		if waypoints then
-			for _, waypoint in waypoints do
-				if waypoint.Action == Enum.PathWaypointAction.Jump then
-					local _, humanoid = rootPart()
-					if humanoid then humanoid.Jump = true end
-				end
-				local result = stepTo(waypoint.Position, 10, stop)
-				if result == "stuck" then break end
-				if result ~= "arrived" then return result end
-			end
-			break
+	-- Сначала с запасом от мебели, потом впритык.
+	for _, radius in { 3, 2, 1 } do
+		for _, spot in spots do
+			local waypoints = findPath(from, spot, radius)
+			if waypoints then return waypoints end
 		end
 	end
-	return stepTo(pos, 15, stop) -- последние шаги, либо весь путь, если маршрут не построился
+	return nil
+end
+
+-- Отходит назад и вбок, каждый раз в другую сторону и дальше.
+local function backOff(pos, attempt, stop)
+	local root = rootPart()
+	if not root then return "stop" end
+	local ahead = flat(pos - root.Position)
+	ahead = ahead.Magnitude > 0.1 and ahead.Unit or Vector3.new(1, 0, 0)
+	local side = Vector3.new(-ahead.Z, 0, ahead.X) * (attempt % 2 == 0 and 1 or -1)
+	return stepTo(root.Position + side * (6 + attempt * 3) - ahead * 5, 3, stop)
+end
+
+local function walkTo(pos, stop)
+	for attempt = 1, 8 do
+		local root = rootPart()
+		if not root then return "stop" end
+		local waypoints = route(root.Position, pos)
+		local result = "arrived"
+		for _, waypoint in waypoints or {} do
+			if waypoint.Action == Enum.PathWaypointAction.Jump then
+				local _, humanoid = rootPart()
+				if humanoid then humanoid.Jump = true end
+			end
+			result = stepTo(waypoint.Position, 10, stop)
+			if result ~= "arrived" then break end
+		end
+		-- Последние шаги, либо весь путь, если маршрут не построился.
+		if result == "arrived" then result = stepTo(pos, 15, stop) end
+		if result ~= "stuck" then return result end
+
+		local at = rootPart()
+		table.insert(logLines, ("застрял %d: %s, маршрут %s"):format(attempt,
+			at and ("%.0f,%.0f,%.0f"):format(at.Position.X, at.Position.Y, at.Position.Z) or "?", waypoints and "был" or "не построился"))
+		result = backOff(pos, attempt, stop)
+		if result == "moved" or result == "stop" then return result end
+	end
+	return "stuck"
 end
 
 ---------------------------------------------------------------- двери
@@ -372,7 +401,7 @@ local function enterDoor(door)
 			task.wait(2)
 			return true
 		end
-		if result == "stop" then return false end
+		if result == "stop" or (i == 1 and result == "stuck") then return false end
 	end
 	-- Перенос может сработать с задержкой.
 	local now = rootPart()

@@ -1,5 +1,11 @@
--- Отладка: общая структура матча.
-shared.Q = function(add)
+-- Отладка: общая структура матча, результат в буфере обмена.
+local out = {}
+local function add(...)
+	local parts = { ... }
+	for i, part in parts do parts[i] = tostring(part) end
+	table.insert(out, table.concat(parts, " "))
+end
+local ok, err = pcall(function()
 	local RS = game:GetService("ReplicatedStorage")
 	add("place", game.PlaceId, "decompile", decompile ~= nil, "getsenv", getsenv ~= nil)
 	add("WORKSPACE")
@@ -16,5 +22,6 @@ shared.Q = function(add)
 	end
 	add("GUI")
 	for _, gui in game.Players.LocalPlayer.PlayerGui:GetChildren() do add(gui.Name, gui.ClassName, #gui:GetDescendants()) end
-end
-loadstring(game:HttpGet("https://raw.githubusercontent.com/VeTGG/fntd-script/claude/project-thread-z9685v/dev/show.lua"))()
+end)
+if not ok then add("ОШИБКА", err) end
+setclipboard("DEVOUT " .. table.concat(out, "\n"))

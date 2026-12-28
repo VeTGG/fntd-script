@@ -4,6 +4,7 @@ local SOURCE = [====[
 -- Двери и порталы заданы координатами, снятыми в самой игре.
 
 local FILE_SELF, FILE_CFG, FILE_REPORT = "FNTD_script.lua", "FNTD_config.json", "FNTD_report.txt"
+local FILE_PROFIT = "FNTD_profit.json"
 
 -- Координаты сняты в лобби 28.12.2026. Если игру обновят, поправить нужно только их.
 local LOBBY_PLACE = 105214520989640
@@ -27,21 +28,40 @@ local CIRCLES = { -- порталы Christmas Endless, номер = скольк
 -- Билды: каждая строка значит "нужно N таких юнитов уровня L". Берётся первая невыполненная строка,
 -- поэтому порядок строк и есть порядок покупок. Уровни считаются от 1 до 4.
 local BONNIE, BOUNCER, FREDDY, PAPERPALS, ENDO = "Rockin Bonnie", "Bouncer", "Withered Freddy", "Paperpals", "Endo"
+local ORDER = {
+	{ BONNIE, 4, 1 }, { BONNIE, 5, 1 }, { BONNIE, 2, 2 },
+	{ BOUNCER, 1, 1 }, { FREDDY, 1, 1 }, { BONNIE, 5, 2 },
+	{ FREDDY, 2, 1 }, { FREDDY, 3, 1 }, { BOUNCER, 2, 1 },
+	{ BONNIE, 5, 4 },
+	{ PAPERPALS, 1, 1 }, { PAPERPALS, 2, 1 },
+	{ ENDO, 1, 1 }, { ENDO, 2, 1 }, { ENDO, 2, 4 },
+	{ BOUNCER, 2, 2 }, { BOUNCER, 2, 3 }, { BOUNCER, 2, 4 },
+	{ FREDDY, 3, 2 }, { FREDDY, 3, 3 }, { FREDDY, 3, 4 },
+	{ PAPERPALS, 2, 4 },
+}
 local BUILDS = {
+	-- Места выбирает bestSpot по ходу матча.
+	{ name = "Exit 50+", steps = ORDER },
+	-- Места посчитаны заранее: радиус четвёртого уровня, все шесть дорожек, лучшие места самым сильным,
+	-- каждый юнит в радиусе Endo. Числа: сдвиг от Exit по X и Z.
 	{
-		name = "Exit 50+",
-		steps = {
-			{ BONNIE, 4, 1 }, { BONNIE, 5, 1 }, { BONNIE, 2, 2 },
-			{ BOUNCER, 1, 1 }, { FREDDY, 1, 1 }, { BONNIE, 5, 2 },
-			{ FREDDY, 2, 1 }, { FREDDY, 3, 1 }, { BOUNCER, 2, 1 },
-			{ BONNIE, 5, 4 },
-			{ PAPERPALS, 1, 1 }, { PAPERPALS, 2, 1 },
-			{ ENDO, 1, 1 }, { ENDO, 2, 1 }, { ENDO, 2, 4 },
-			{ BOUNCER, 2, 2 }, { BOUNCER, 2, 3 }, { BOUNCER, 2, 4 },
-			{ FREDDY, 3, 2 }, { FREDDY, 3, 3 }, { FREDDY, 3, 4 },
-			{ PAPERPALS, 2, 4 },
+		name = "Точный расчёт", steps = ORDER,
+		spots = {
+			[BOUNCER] = { { 36, 0 }, { 48, 0 } },
+			[PAPERPALS] = { { 42, 0 }, { 48, -6 } },
+			[FREDDY] = { { 20, 6 }, { 26, 6 }, { 20, -6 } },
+			[BONNIE] = { { 24, 10 }, { 28, 10 }, { 16, 6 }, { 22, -10 }, { 16, -6 } },
+			[ENDO] = { { 26, -8 }, { 56, -16 } },
 		},
 	},
+}
+-- В Endless награды за волны кончаются на 190-й (19 боссов): дальше выгоднее начать новый матч.
+local LAST_REWARD_BOSS = 19
+-- Подарки: ключ в данных игры и название для окна.
+local PRESENTS = {
+	{ key = "ExclusivePack1", title = "Exclusive Present" },
+	{ key = "Bouncer", title = "Bouncer Present" },
+	{ key = "Christmas", title = "Christmas Present" },
 }
 local SUPPORT = { [ENDO] = true }
 
@@ -64,25 +84,36 @@ shared_.FNTD_RUN = runId
 local function alive() return shared_.FNTD_RUN == runId end
 
 ---------------------------------------------------------------- настройки
-local cfg = { enabled = false, mode = "Naughty", mute = true, build = BUILDS[1].name }
+local cfg = {
+	enabled = false, mode = "Naughty", build = BUILDS[1].name,
+	mute = true, speed = true, skip = true, rejoin = true, restart = true, web = "",
+}
+
+local function readJson(file)
+	if not (isfile and readfile and isfile(file)) then return nil end
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(file)) end)
+	return ok and type(data) == "table" and data or nil
+end
+
+local function writeJson(file, data)
+	if writefile then
+		pcall(function() writefile(file, HttpService:JSONEncode(data)) end)
+	end
+end
 
 local function loadCfg()
-	if not (isfile and readfile and isfile(FILE_CFG)) then return end
-	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(FILE_CFG)) end)
-	if ok and type(data) == "table" then
-		cfg.enabled = data.enabled == true
-		for _, build in BUILDS do
-			if build.name == data.build then cfg.build = build.name end
-		end
-		cfg.mute = data.mute ~= false
+	local data = readJson(FILE_CFG) or {}
+	cfg.enabled = data.enabled == true
+	for _, key in { "mute", "speed", "skip", "rejoin", "restart" } do
+		if data[key] ~= nil then cfg[key] = data[key] == true end
+	end
+	if type(data.web) == "string" then cfg.web = data.web end
+	for _, build in BUILDS do
+		if build.name == data.build then cfg.build = build.name end
 	end
 end
 
-local function saveCfg()
-	if writefile then
-		pcall(function() writefile(FILE_CFG, HttpService:JSONEncode(cfg)) end)
-	end
-end
+local function saveCfg() writeJson(FILE_CFG, cfg) end
 loadCfg()
 
 -- После телепорта в матч Roblox стирает скрипты, поэтому просим экзекутор запустить нас снова.
@@ -471,7 +502,50 @@ local function pickCircle(texts)
 	return best
 end
 
+---------------------------------------------------------------- прибыль
+local profit = { seconds = 0, cookies = 0, matches = 0, presents = {}, best = {} }
+do
+	local saved = readJson(FILE_PROFIT)
+	for key in profit do
+		if saved and type(saved[key]) == type(profit[key]) then profit[key] = saved[key] end
+	end
+	if saved then profit.last, profit.at = saved.last, saved.at end
+end
+
+local function saveProfit() writeJson(FILE_PROFIT, profit) end
+
+local function resetProfit()
+	profit.seconds, profit.cookies, profit.matches, profit.presents = 0, 0, 0, {}
+	saveProfit()
+end
+
+-- Считаем только прирост: покупки и открытые подарки прибыль не уменьшают.
+local function countProfit(data)
+	local now = { cookies = tonumber(data.Cookies) or 0, presents = {} }
+	local presents = type(data.Presents) == "table" and data.Presents or {}
+	for _, present in PRESENTS do now.presents[present.key] = tonumber(presents[present.key]) or 0 end
+	local last = profit.last
+	if last then
+		profit.cookies += math.max(0, now.cookies - (last.cookies or now.cookies))
+		for key, amount in now.presents do
+			local before = last.presents and last.presents[key] or 0
+			profit.presents[key] = (profit.presents[key] or 0) + math.max(0, amount - before)
+		end
+	end
+	profit.last = now
+end
+
+local function perHour() return profit.seconds >= 60 and profit.cookies / profit.seconds * 3600 or 0 end
+
+local function addWorkTime()
+	local now = os.time()
+	-- Перерыв до двух минут это загрузка между лобби и матчем, он тоже входит в работу.
+	if cfg.enabled and profit.at and now - profit.at <= 120 then profit.seconds += math.max(0, now - profit.at) end
+	profit.at = now
+end
+
 ---------------------------------------------------------------- матч: юниты
+local lastInMatch = os.clock()
 local FILE_STATS = "FNTD_stats.txt"
 local match -- всё, что относится к текущему матчу
 
@@ -647,8 +721,27 @@ local function nextBuy()
 	return nil
 end
 
+-- Следующее заранее посчитанное место билда; nil, если такие кончились или не подошли.
+local function plannedSpot(name)
+	local plan = currentBuild().spots
+	for _, shift in plan and plan[name] or {} do
+		local wanted = flat(match.exit) + Vector3.new(shift[1], 0, shift[2])
+		local free = true
+		for _, tower in workspace.Towers:GetChildren() do
+			local pos = towerPos(tower)
+			if pos and (pos - wanted).Magnitude < 2 then free = false end
+		end
+		if free then
+			for index, spot in match.spots do
+				if not match.bad[index] and (spot.flat - wanted).Magnitude < 1.5 then return index end
+			end
+		end
+	end
+	return nil
+end
+
 local function place(name)
-	local index = bestSpot(name)
+	local index = plannedSpot(name) or bestSpot(name)
 	if not index then return false end
 	local pos, before = match.spots[index].pos, #myTowers(name)
 	RS.Remotes.Towers.SummonTower:FireServer(name, CFrame.new(pos.X, pos.Y + match.height.RootAboveFloor(name), pos.Z))
@@ -672,7 +765,7 @@ local function upgrade(buy)
 end
 
 local function keepSpeed()
-	if os.clock() < match.speedAt then return end
+	if not cfg.speed or os.clock() < match.speedAt then return end
 	match.speedAt = os.clock() + 4
 	local button = playerGui.Placement:FindFirstChild("SpeedButton")
 	if button and button.Label.Text == "1x" and RS.Values.Wave.Value >= 1 then RS.Remotes.Main.Speed:FireServer("Toggle") end
@@ -680,6 +773,7 @@ end
 
 -- Следующую волну зовём раньше, только когда на поле никого нет.
 local function skipWave()
+	if not cfg.skip then return end
 	local prompt = playerGui.Top:FindFirstChild("SkipWave")
 	if prompt and prompt.Visible and prompt.Yes.Visible and #workspace.Enemies:GetChildren() == 0 and firesignal then
 		task.spawn(firesignal, prompt.Yes.MouseButton1Click) -- отдельно, чтобы зависший клик не остановил скрипт
@@ -711,10 +805,20 @@ local function playMatch()
 	end
 	beat("ввод")
 	stayActive()
+	if (profit.best[cfg.build] or 0) < wave then profit.best[cfg.build] = wave end
 	beat("скорость")
 	keepSpeed()
 	beat("пропуск волны")
 	skipWave()
+	if cfg.restart and (RS.Values:GetAttribute("BossesKilled") or 0) >= LAST_REWARD_BOSS then
+		status(("Волна %s: все награды взяты, заканчиваю матч"):format(tostring(wave)))
+		-- Без юнитов база падает, игра выдаёт награды и предлагает новый матч.
+		for _, tower in myTowers() do
+			RS.Remotes.Towers.Sell:FireServer(tower)
+			task.wait(0.2)
+		end
+		return task.wait(1)
+	end
 	beat("выбор покупки")
 	local buy = nextBuy()
 	beat("покупка")
@@ -736,6 +840,8 @@ end
 local function playAgain()
 	stat(("МАТЧ ОКОНЧЕН: волна %s, %.0f с, билд %s"):format(tostring(RS.Values.Wave.Value), match and os.clock() - match.started or 0, cfg.build))
 	match = nil
+	profit.matches += 1
+	saveProfit()
 	status("Матч окончен, начинаю новый")
 	press(function() return finished() and playerGui.Completed.PlayAgain.Yes or nil end, function() return not finished() end)
 	-- Если повтор не начался, игра сама вернёт в лобби, и скрипт дойдёт до портала заново.
@@ -793,7 +899,10 @@ end
 local function step()
 	if modeDialog() then return chooseMode() end
 	if game.PlaceId ~= LOBBY_PLACE and finished() then return playAgain() end
-	if inMatch() then return playMatch() end
+	if inMatch() then
+		lastInMatch = os.clock()
+		return playMatch()
+	end
 	if startButton() then return pressStart() end
 	local root = rootPart()
 	if not root then
@@ -824,6 +933,64 @@ local function step()
 	end
 	status(game.PlaceId == LOBBY_PLACE and "Не понимаю, где персонаж. Нажми «Отчёт» и пришли его" or "Жду начала матча")
 	task.wait(2)
+end
+
+---------------------------------------------------------------- автозаход
+local TeleportService = game:GetService("TeleportService")
+local kicked = false
+
+local function toLobby(reason)
+	stat("автозаход: " .. reason)
+	saveProfit()
+	status("Захожу заново: " .. reason)
+	pcall(function() TeleportService:Teleport(LOBBY_PLACE, player) end)
+end
+
+-- Вылет, кик или перезапуск сервера. Бан и вход с другого устройства не трогаем.
+local function connectionLost()
+	if kicked then return end
+	local ok, code = pcall(function() return GuiService:GetErrorCode() end)
+	local name = ok and tostring(code) or ""
+	if name == "" or name:find("%.OK$") then return end
+	kicked = true
+	if name:find("Ban") or name:find("Duplicate") then
+		stat("отключение без автозахода: " .. name)
+		return status("Игра отключила: " .. name)
+	end
+	local pause = 5
+	while alive() and cfg.enabled and cfg.rejoin do
+		task.wait(pause)
+		toLobby("потеряно соединение")
+		pause = math.min(pause * 2 + 10, 300)
+	end
+	kicked = false
+end
+
+local function watchMatch()
+	if not cfg.enabled or not cfg.rejoin or kicked then
+		lastInMatch = os.clock()
+	elseif os.clock() - lastInMatch > 600 then
+		lastInMatch = os.clock()
+		toLobby("10 минут нет матча")
+	end
+end
+
+---------------------------------------------------------------- страница в браузере
+local sentAt = 0
+local function sendWeb()
+	local send = request or http_request
+	if not send or cfg.web == "" or os.clock() - sentAt < 60 then return end
+	sentAt = os.clock()
+	local presents = {}
+	for _, present in PRESENTS do presents[present.title] = profit.presents[present.key] or 0 end
+	pcall(send, {
+		Url = cfg.web, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+		Body = HttpService:JSONEncode({
+			seconds = profit.seconds, cookies = profit.cookies, perHour = math.floor(perHour()), matches = profit.matches,
+			presents = presents, best = profit.best, build = cfg.build, enabled = cfg.enabled,
+			wave = match and match.wave or 0, status = lastStatus or "",
+		}),
+	})
 end
 
 ---------------------------------------------------------------- отчёт для настройки
@@ -875,57 +1042,93 @@ local function makeReport()
 end
 
 ---------------------------------------------------------------- окно
-local GREEN, RED, GREY = Color3.fromRGB(40, 150, 70), Color3.fromRGB(170, 50, 50), Color3.fromRGB(55, 58, 70)
+local COLORS = {
+	back = Color3.fromRGB(16, 20, 33), card = Color3.fromRGB(28, 34, 54), line = Color3.fromRGB(52, 62, 94),
+	text = Color3.fromRGB(240, 243, 252), dim = Color3.fromRGB(152, 162, 190),
+	red = Color3.fromRGB(205, 52, 62), green = Color3.fromRGB(38, 158, 92), gold = Color3.fromRGB(246, 196, 83),
+}
+local refreshProfit -- обновляет вкладку прибыли
+
+local function thousands(value)
+	local text = tostring(math.floor(value))
+	local left = 1
+	while left > 0 do text, left = text:gsub("^(%d+)(%d%d%d)", "%1 %2") end
+	return text
+end
 
 local function buildGui()
 	local parent = gethui and gethui() or playerGui
 	local old = parent:FindFirstChild("FNTD_GUI")
 	if old then old:Destroy() end
 
+	local WIDTH, HEIGHT = 300, 268
 	local function make(class, props, owner)
 		local obj = Instance.new(class)
 		for key, value in props do obj[key] = value end
 		obj.Parent = owner
 		return obj
 	end
-	local function round(obj) make("UICorner", { CornerRadius = UDim.new(0, 8) }, obj) end
-
-	local screen = make("ScreenGui", { Name = "FNTD_GUI", ResetOnSpawn = false, DisplayOrder = 1000 }, parent)
-	local window = make("Frame", {
-		Size = UDim2.fromOffset(250, 220), Position = UDim2.new(0.5, -125, 0, 6),
-		BackgroundColor3 = Color3.fromRGB(24, 26, 34), Active = true, ClipsDescendants = true,
-	}, screen)
-	round(window)
-
-	local function button(text, x, y, width, onClick, owner)
+	local function round(obj, radius, stroke)
+		make("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
+		if stroke then make("UIStroke", { Color = stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj) end
+	end
+	local function label(owner, text, x, y, w, h, size, color, props)
+		local obj = make("TextLabel", {
+			Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1,
+			TextSize = size, TextColor3 = color, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left,
+		}, owner)
+		for key, value in props or {} do obj[key] = value end
+		return obj
+	end
+	local function button(owner, text, x, y, w, h, color, onClick)
 		local obj = make("TextButton", {
-			Text = text, Size = UDim2.fromOffset(width, 34), Position = UDim2.fromOffset(x, y),
-			BackgroundColor3 = GREY, TextColor3 = Color3.new(1, 1, 1), TextSize = 14, Font = Enum.Font.GothamMedium,
-		}, owner or window)
-		round(obj)
+			Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = color,
+			TextColor3 = COLORS.text, TextSize = 14, Font = Enum.Font.GothamBold, AutoButtonColor = true,
+		}, owner)
+		round(obj, 8)
 		obj.Activated:Connect(onClick)
 		return obj
 	end
+	local function card(owner, x, y, w, h)
+		local obj = make("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = COLORS.card }, owner)
+		round(obj, 10, COLORS.line)
+		return obj
+	end
 
-	local title = make("TextLabel", {
-		Text = "FNTD Christmas Endless", Size = UDim2.fromOffset(200, 36), Position = UDim2.fromOffset(10, 0),
-		BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), TextSize = 15, Font = Enum.Font.GothamBold,
-		TextXAlignment = Enum.TextXAlignment.Left, Active = true,
-	}, window)
+	local screen = make("ScreenGui", { Name = "FNTD_GUI", ResetOnSpawn = false, DisplayOrder = 1000 }, parent)
+	local window = make("Frame", {
+		Size = UDim2.fromOffset(WIDTH, HEIGHT), Position = UDim2.new(0.5, -WIDTH / 2, 0, 6),
+		BackgroundColor3 = COLORS.back, Active = true, ClipsDescendants = true,
+	}, screen)
+	round(window, 14, COLORS.line)
 
-	statusLabel = make("TextLabel", {
-		Text = lastStatus or "", Size = UDim2.fromOffset(230, 50), Position = UDim2.fromOffset(10, 164),
-		BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(200, 205, 220), TextSize = 13, Font = Enum.Font.Gotham,
-		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-	}, window)
+	local title = label(window, "FNTD Christmas Endless", 14, 0, 230, 38, 15, COLORS.gold, { Font = Enum.Font.GothamBold, Active = true })
 
-	local toggle, choose
+	-- Вкладки
+	local pages, tabs = {}, {}
+	local function show(name)
+		for key, page in pages do
+			page.Visible = key == name
+			tabs[key].BackgroundColor3 = key == name and COLORS.red or COLORS.card
+			tabs[key].TextColor3 = key == name and COLORS.text or COLORS.dim
+		end
+	end
+	for i, name in { "Фарм", "Прибыль", "Настройки" } do
+		pages[name] = make("Frame", { Position = UDim2.fromOffset(0, 74), Size = UDim2.fromOffset(WIDTH, HEIGHT - 74), BackgroundTransparency = 1 }, window)
+		tabs[name] = button(window, name, 10 + (i - 1) * 95, 38, 90, 28, COLORS.card, function() show(name) end)
+		tabs[name].TextSize = 13
+	end
+
+	-- Фарм
+	local farm = pages["Фарм"]
+	local toggle, buildName, buildBest
 	local function refresh()
 		toggle.Text = cfg.enabled and "Стоп" or "Старт"
-		toggle.BackgroundColor3 = cfg.enabled and RED or GREEN
-		choose.Text = "Билд: " .. cfg.build
+		toggle.BackgroundColor3 = cfg.enabled and COLORS.red or COLORS.green
+		buildName.Text = "Билд: " .. cfg.build
+		buildBest.Text = "Лучшая волна: " .. (profit.best[cfg.build] or "ещё не играл")
 	end
-	toggle = button("", 10, 38, 230, function()
+	toggle = button(farm, "", 10, 0, 280, 40, COLORS.green, function()
 		cfg.enabled = not cfg.enabled
 		saveCfg()
 		refresh()
@@ -935,40 +1138,120 @@ local function buildGui()
 			status("Остановлен")
 		end
 	end)
-	-- Каждое нажатие переключает на следующий билд.
-	choose = button("", 10, 80, 230, function()
+	local function changeBuild(shift)
 		for i, build in BUILDS do
 			if build.name == cfg.build then
-				cfg.build = BUILDS[i % #BUILDS + 1].name
+				cfg.build = BUILDS[(i - 1 + shift) % #BUILDS + 1].name
 				break
 			end
 		end
 		saveCfg()
 		refresh()
-	end)
+	end
+	local builds = card(farm, 10, 48, 280, 50)
+	button(builds, "<", 7, 9, 32, 32, COLORS.line, function() changeBuild(-1) end)
+	button(builds, ">", 241, 9, 32, 32, COLORS.line, function() changeBuild(1) end)
+	local middle = { TextXAlignment = Enum.TextXAlignment.Center }
+	buildName = label(builds, "", 42, 6, 196, 20, 14, COLORS.text, middle)
+	buildBest = label(builds, "", 42, 26, 196, 16, 12, COLORS.dim, middle)
+	local state = card(farm, 10, 106, 280, 76)
+	statusLabel = label(state, lastStatus or "", 10, 8, 260, 60, 13, COLORS.text, { TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
 
-	local sound
-	local function showSound() sound.Text = cfg.mute and "Звук: выкл" or "Звук: вкл" end
-	sound = button("", 10, 122, 112, function()
-		cfg.mute = not cfg.mute
-		saveCfg()
-		applySound()
-		showSound()
+	-- Прибыль
+	local money = pages["Прибыль"]
+	local values = {}
+	for i, item in { { "time", "Время работы" }, { "matches", "Матчей" }, { "cookies", "Печенек" }, { "hour", "Печенек в час" } } do
+		local box = card(money, 10 + (i - 1) % 2 * 143, (i - 1) // 2 * 46, 137, 42)
+		label(box, item[2], 9, 4, 120, 14, 11, COLORS.dim)
+		values[item[1]] = label(box, "", 9, 18, 120, 20, 16, i > 2 and COLORS.gold or COLORS.text, { Font = Enum.Font.GothamBold })
+	end
+	local gifts = card(money, 10, 92, 280, 66)
+	for i, present in PRESENTS do
+		label(gifts, present.title, 10, (i - 1) * 20 + 3, 190, 20, 13, COLORS.text)
+		values[present.key] = label(gifts, "", 200, (i - 1) * 20 + 3, 70, 20, 14, COLORS.gold, { TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.GothamBold })
+	end
+	local resetAsked = 0
+	local reset
+	reset = button(money, "Сбросить счётчик", 10, 164, 280, 24, COLORS.card, function()
+		-- Сброс нельзя вернуть, поэтому нужно второе нажатие.
+		if os.clock() - resetAsked < 4 then
+			resetAsked = 0
+			resetProfit()
+			refreshProfit()
+		else
+			resetAsked = os.clock()
+		end
 	end)
-	showSound()
-	button("Отчёт", 128, 122, 112, function()
+	reset.TextSize = 12
+	refreshProfit = function()
+		local minutes = math.floor(profit.seconds / 60)
+		values.time.Text = ("%d ч %02d мин"):format(minutes // 60, minutes % 60)
+		values.matches.Text = thousands(profit.matches)
+		values.cookies.Text = thousands(profit.cookies)
+		values.hour.Text = thousands(perHour())
+		for _, present in PRESENTS do values[present.key].Text = "x" .. thousands(profit.presents[present.key] or 0) end
+		reset.Text = os.clock() - resetAsked < 4 and resetAsked > 0 and "Нажми ещё раз, чтобы сбросить" or "Сбросить счётчик"
+		buildBest.Text = "Лучшая волна: " .. (profit.best[cfg.build] or "ещё не играл")
+	end
+
+	-- Настройки
+	local options = make("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(WIDTH, HEIGHT - 82), CanvasSize = UDim2.fromOffset(0, 282),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
+	}, pages["Настройки"])
+	local function option(row, text, key, changed)
+		local box = card(options, 10, (row - 1) * 36, 278, 32)
+		label(box, text, 10, 0, 200, 32, 13, COLORS.text)
+		local switch
+		local function paint()
+			switch.Text = cfg[key] and "Вкл" or "Выкл"
+			switch.BackgroundColor3 = cfg[key] and COLORS.green or COLORS.line
+		end
+		switch = button(box, "", 218, 4, 52, 24, COLORS.line, function()
+			cfg[key] = not cfg[key]
+			saveCfg()
+			paint()
+			if changed then changed() end
+		end)
+		switch.Name, switch.TextSize = "option_" .. key, 12
+		paint()
+	end
+	option(1, "Без звука", "mute", applySound)
+	option(2, "Скорость 1.5x", "speed")
+	option(3, "Пропускать волны", "skip")
+	option(4, "Автозаход после вылета", "rejoin")
+	option(5, "Новый матч после 190-й", "restart")
+	local web = card(options, 10, 180, 278, 54)
+	label(web, "Ссылка для страницы в браузере", 10, 3, 258, 18, 12, COLORS.dim)
+	local box = make("TextBox", {
+		Text = cfg.web, PlaceholderText = "https://script.google.com/...", Position = UDim2.fromOffset(8, 23), Size = UDim2.fromOffset(262, 25),
+		BackgroundColor3 = COLORS.back, TextColor3 = COLORS.text, TextSize = 11, Font = Enum.Font.Gotham,
+		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, ClipsDescendants = true,
+	}, web)
+	round(box, 6)
+	box.FocusLost:Connect(function()
+		local url = box.Text:gsub("%s", "")
+		-- Данные уходят только на страницу Google Apps Script.
+		if url ~= "" and not url:find("^https://script%.google%.com/macros/s/[%w_%-]+/exec$") then
+			box.Text = cfg.web
+			return status("Ссылка должна быть вида https://script.google.com/macros/s/…/exec")
+		end
+		cfg.web = url
+		box.Text = url
+		saveCfg()
+	end)
+	button(options, "Отчёт для настройки", 10, 242, 278, 30, COLORS.card, function()
 		local ok, err = pcall(makeReport)
 		if not ok then status("Ошибка отчёта: " .. tostring(err)) end
 	end)
 
 	local folded = false
 	local fold
-	fold = button("–", 212, 4, 30, function()
+	fold = button(window, "–", WIDTH - 40, 5, 30, 28, COLORS.card, function()
 		folded = not folded
-		window.Size = UDim2.fromOffset(250, folded and 36 or 220)
+		window.Size = UDim2.fromOffset(WIDTH, folded and 38 or HEIGHT)
 		fold.Text = folded and "+" or "–"
 	end)
-	fold.Size = UDim2.fromOffset(30, 28)
 
 	-- Перетаскивание за заголовок мышью или пальцем.
 	local dragFrom, windowFrom
@@ -989,6 +1272,8 @@ local function buildGui()
 
 	gui = screen
 	refresh()
+	refreshProfit()
+	show("Фарм")
 end
 
 buildGui()
@@ -1012,6 +1297,33 @@ local function mainLoop()
 		task.wait(0.3)
 	end
 end
+
+-- Данные игры могут отвечать долго, поэтому читаем их в отдельном потоке.
+task.spawn(function()
+	while alive() do
+		pcall(function() countProfit(require(RS.PlayerData.ClientState).GetData()) end)
+		task.wait(5)
+	end
+end)
+task.spawn(function()
+	local savedAt = 0
+	while alive() do
+		addWorkTime()
+		watchMatch()
+		task.spawn(sendWeb)
+		if os.clock() - savedAt > 10 then
+			savedAt = os.clock()
+			saveProfit()
+		end
+		if refreshProfit then refreshProfit() end
+		task.wait(1)
+	end
+end)
+pcall(function()
+	GuiService.ErrorMessageChanged:Connect(function()
+		if alive() then connectionLost() end
+	end)
+end)
 
 local worker = task.spawn(mainLoop)
 task.spawn(function()

@@ -5,7 +5,17 @@ local RS, player = game.ReplicatedStorage, game.Players.LocalPlayer
 if game.PlaceId ~= LOBBY then
 	local text = readfile("FNTD_config.json"):gsub('"enabled":true', '"enabled":false')
 	writefile("FNTD_config.json", text)
-	game:GetService("TeleportService"):Teleport(LOBBY, player)
+	local teleports, log = game:GetService("TeleportService"), {}
+	local link = teleports.TeleportInitFailed:Connect(function(who, result, message, place)
+		table.insert(log, ("%s | %s | %s"):format(tostring(result), tostring(message), tostring(place)))
+	end)
+	local ok, err = pcall(function() teleports:Teleport(LOBBY, player) end)
+	table.insert(log, "вызов " .. tostring(ok) .. " " .. tostring(err))
+	task.wait(12)
+	link:Disconnect()
+	setclipboard("DEVOUT " .. TAG .. " телепорт\n" .. table.concat(log, "\n"))
+	task.wait(3)
+	RS.Remotes.Main.Leave:FireServer()
 	return
 end
 local function page()

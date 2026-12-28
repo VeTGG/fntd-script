@@ -33,7 +33,7 @@ for _, box in { workspace, player.PlayerGui } do
 				add("T " .. obj.Text .. (world.Enabled and obj.Visible and "" or " (off)"), obj)
 			end
 			local name = obj.Name:lower()
-			if box == workspace and (name:find("christ") or name:find("xmas") or name:find("endless") or name:find("lobby") or name:find("teleport")) then
+			if box == workspace and not name:find("christmas stuff") and not name:find("xmas") and (obj:IsA("ProximityPrompt") or obj:IsA("TouchTransmitter") or name:find("christ") or name:find("endless") or name:find("lobby") or name:find("teleport")) then
 				add("N " .. obj.Parent.Name .. "/" .. obj.Name .. ":" .. obj.ClassName, obj)
 			end
 		end)
@@ -54,7 +54,7 @@ page.Size, page.TextSize, page.TextWrapped = UDim2.fromScale(1, 1), 10, true
 page.TextXAlignment, page.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
 page.BackgroundColor3, page.TextColor3 = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 page.Parent, screen.Parent = screen, gethui and gethui() or player.PlayerGui
-local from, PAGE = 1, 3000
+local from, PAGE = 1, 1350
 page.Text = text:sub(from, from + PAGE - 1)
 page.Activated:Connect(function() -- касание листает, после последней страницы закрывает
 	from += PAGE

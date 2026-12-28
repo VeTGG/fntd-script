@@ -121,8 +121,11 @@ end
 local function running() return alive() and cfg.enabled end
 
 -- Отметка "скрипт жив": если её долго нет, главный цикл перезапускается.
-local beatAt = os.clock()
-local function beat() beatAt = os.clock() end
+local beatAt, doing = os.clock(), "запуск"
+local function beat(what)
+	beatAt = os.clock()
+	if what then doing = what end
+end
 
 local function waitUntil(seconds, check)
 	local deadline = os.clock() + seconds
@@ -671,15 +674,15 @@ end
 local function keepSpeed()
 	if os.clock() < match.speedAt then return end
 	match.speedAt = os.clock() + 4
-	local speed = require(RS.Shared.GameSpeed)
-	if speed.Unlocked() and speed.Get() ~= speed.FAST then RS.Remotes.Main.Speed:FireServer("Toggle") end
+	local button = playerGui.Placement:FindFirstChild("SpeedButton")
+	if button and button.Label.Text == "1x" and RS.Values.Wave.Value >= 1 then RS.Remotes.Main.Speed:FireServer("Toggle") end
 end
 
 -- Следующую волну зовём раньше, только когда на поле никого нет.
 local function skipWave()
 	local prompt = playerGui.Top:FindFirstChild("SkipWave")
 	if prompt and prompt.Visible and prompt.Yes.Visible and #workspace.Enemies:GetChildren() == 0 and firesignal then
-		firesignal(prompt.Yes.MouseButton1Click)
+		task.spawn(firesignal, prompt.Yes.MouseButton1Click) -- отдельно, чтобы зависший клик не остановил скрипт
 	end
 end
 
@@ -706,10 +709,15 @@ local function playMatch()
 		stat(("волна %s, база %s, деньги %.0f, юнитов %d, врагов %d, %.0f с"):format(
 			tostring(wave), tostring(health), money, #myTowers(), #workspace.Enemies:GetChildren(), os.clock() - match.started))
 	end
+	beat("ввод")
 	stayActive()
+	beat("скорость")
 	keepSpeed()
+	beat("пропуск волны")
 	skipWave()
+	beat("выбор покупки")
 	local buy = nextBuy()
+	beat("покупка")
 	status(("Волна %s, база %s. %s"):format(tostring(wave), tostring(health),
 		buy and ("Коплю на %s%s: %.0f"):format(buy.name, buy.tower and " ур. " .. buy.level or "", buy.price) or "Билд собран"))
 	if buy and money >= buy.price and os.clock() > match.buyAt then
@@ -993,7 +1001,7 @@ end
 
 local function mainLoop()
 	while alive() do
-		beat()
+		beat("цикл")
 		if cfg.enabled then
 			local ok, err = pcall(step)
 			if not ok then
@@ -1009,8 +1017,8 @@ local worker = task.spawn(mainLoop)
 task.spawn(function()
 	while alive() do
 		task.wait(5)
-		if os.clock() - beatAt > 60 then
-			stat("скрипт завис, перезапускаю цикл")
+		if os.clock() - beatAt > 20 then
+			stat("скрипт завис: " .. doing .. ", перезапускаю цикл")
 			pcall(task.cancel, worker)
 			beat()
 			worker = task.spawn(mainLoop)

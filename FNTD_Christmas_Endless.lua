@@ -1,11 +1,28 @@
 -- FNTD Christmas Endless, этап 1. Вставь весь файл в экзекутор и запусти.
 local SOURCE = [====[
 -- FNTD: от спавна до матча Christmas Endless (этап 1, без расстановки юнитов)
--- Всё ищется по надписям, которые видны в игре. Имена объектов игры неизвестны.
+-- Двери и порталы заданы координатами, снятыми в самой игре.
 
 local FILE_SELF, FILE_CFG, FILE_REPORT = "FNTD_script.lua", "FNTD_config.json", "FNTD_report.txt"
-local AREA_RADIUS = 300 -- насколько далеко от персонажа надпись ещё считается "рядом"
-local CIRCLE_RADIUS = 150
+
+-- Координаты сняты в лобби 28.12.2026. Если игру обновят, поправить нужно только их.
+local LOBBY_PLACE = 105214520989640
+local AREAS = { -- примерная середина каждой зоны
+	main = Vector3.new(-1040, 5, -80),
+	christmas = Vector3.new(5560, 182, 0),
+	endless = Vector3.new(5139, -72, 220),
+}
+local AREA_RADIUS = 300
+local DOORS = {
+	main = { title = "Christmas Lobby", pos = Vector3.new(-1008, 5, -39) },
+	christmas = { title = "Endless", pos = Vector3.new(5509, 185, 0) },
+}
+local CIRCLES = { -- порталы Christmas Endless, номер = сколько игроков помещается
+	Vector3.new(5166, -73, 274),
+	Vector3.new(5147, -73, 290),
+	Vector3.new(5127, -73, 290),
+	Vector3.new(5108, -73, 273),
+}
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -25,7 +42,7 @@ shared_.FNTD_RUN = runId
 local function alive() return shared_.FNTD_RUN == runId end
 
 ---------------------------------------------------------------- настройки
-local cfg = { enabled = false, mode = "Nice", points = {} }
+local cfg = { enabled = false, mode = "Nice", mute = true }
 
 local function loadCfg()
 	if not (isfile and readfile and isfile(FILE_CFG)) then return end
@@ -33,7 +50,7 @@ local function loadCfg()
 	if ok and type(data) == "table" then
 		cfg.enabled = data.enabled == true
 		cfg.mode = data.mode == "Naughty" and "Naughty" or "Nice"
-		cfg.points = type(data.points) == "table" and data.points or {}
+		cfg.mute = data.mute ~= false
 	end
 end
 
@@ -50,6 +67,20 @@ local canResume = queueTeleport ~= nil and isfile ~= nil and readfile ~= nil and
 if canResume and not shared_.FNTD_QUEUED then
 	shared_.FNTD_QUEUED = true
 	queueTeleport(('loadstring(readfile("%s"))()'):format(FILE_SELF))
+end
+
+---------------------------------------------------------------- звук
+local savedVolume
+local function applySound()
+	pcall(function()
+		local settings = UserSettings():GetService("UserGameSettings")
+		if cfg.mute then
+			if settings.MasterVolume > 0 then savedVolume = settings.MasterVolume end
+			settings.MasterVolume = 0
+		else
+			settings.MasterVolume = savedVolume or 0.5
+		end
+	end)
 end
 
 ---------------------------------------------------------------- журнал и статус
@@ -167,48 +198,13 @@ local function worldTexts()
 	return found
 end
 
-local function nearestText(texts, wanted, origin, radius)
-	local best, bestDist = nil, radius
-	for _, item in texts do
-		if item.text == wanted then
-			local dist = (item.pos - origin).Magnitude
-			if dist < bestDist then best, bestDist = item, dist end
-		end
-	end
-	return best, bestDist
-end
-
 ---------------------------------------------------------------- где мы находимся
-local ANCHORS = {
-	main = { "christmas lobby", "play here", "top wins", "top playtime", "afk area", "trading plaza" },
-	christmas = { "exclusive unit" },
-	endless = { "santa's shop" },
-}
-local areaHint -- куда должна была привести последняя дверь, если табличек-ориентиров нет
-
-local function savedPoint(key)
-	local point = cfg.points[key]
-	if point and point.place == game.PlaceId then
-		return Vector3.new(point.x, point.y, point.z), Vector3.new(point.lx, 0, point.lz)
+local function currentArea(origin)
+	if game.PlaceId ~= LOBBY_PLACE then return nil end
+	for area, centre in AREAS do
+		if (centre - origin).Magnitude < AREA_RADIUS then return area end
 	end
-	return nil, nil
-end
-
-local function currentArea(texts, origin)
-	local best, bestDist = nil, AREA_RADIUS
-	for area, words in ANCHORS do
-		for _, word in words do
-			local item, dist = nearestText(texts, word, origin, bestDist)
-			if item then best, bestDist = area, dist end
-		end
-	end
-	for key, area in { lobby = "main", endless = "christmas" } do
-		local pos = savedPoint(key)
-		if pos and (pos - origin).Magnitude < bestDist then
-			best, bestDist = area, (pos - origin).Magnitude
-		end
-	end
-	return best or areaHint
+	return nil
 end
 
 local function inMatch()
@@ -364,67 +360,48 @@ local function walkTo(pos, stop)
 end
 
 ---------------------------------------------------------------- двери
--- Зона касания рядом с табличкой: обычно именно она переносит персонажа.
-local function touchZone(pos)
-	local best, bestDist = nil, 15
-	for _, part in workspace:GetPartBoundsInRadius(pos, 25) do
-		if part:FindFirstChildOfClass("TouchTransmitter") and not part:FindFirstAncestorWhichIsA("Model"):FindFirstChildOfClass("Humanoid") then
-			local dist = flat(part.Position - pos).Magnitude
-			if dist < bestDist then best, bestDist = part, dist end
-		end
-	end
-	return best and best.Position
-end
-
-local function enterDoor(key, sign, origin, nextArea)
-	local pos, look = savedPoint(key)
-	local targets
-	if pos then
-		targets = { pos, pos + look * 8, pos + look * 16 }
-	else
-		pos = sign.pos
-		look = flat(pos - origin)
-		look = look.Magnitude > 0.1 and look.Unit or Vector3.new(0, 0, 0)
-		local ok, zone = pcall(touchZone, pos)
-		targets = { ok and zone or pos, pos + look * 8, pos + look * 16 }
-	end
-	for i, target in targets do
+local function enterDoor(door)
+	local root = rootPart()
+	if not root then return false end
+	local look = flat(door.pos - root.Position)
+	look = look.Magnitude > 0.1 and look.Unit or Vector3.new(0, 0, 0)
+	for i, target in { door.pos, door.pos + look * 8, door.pos + look * 16 } do
 		local result
 		if i == 1 then result = walkTo(target) else result = stepTo(target, 5) end
 		if result == "moved" then
-			areaHint = nextArea
 			task.wait(2)
 			return true
 		end
 		if result == "stop" then return false end
 	end
 	-- Перенос может сработать с задержкой.
-	local root = rootPart()
-	local before = root and root.Position
-	if before and waitUntil(4, function()
-		local now = rootPart()
-		return now ~= nil and (now.Position - before).Magnitude > 40
-	end) then
-		areaHint = nextArea
-		return true
-	end
-	return false
+	local now = rootPart()
+	local before = now and now.Position
+	return before ~= nil and waitUntil(4, function()
+		local current = rootPart()
+		return current ~= nil and (current.Position - before).Magnitude > 40
+	end)
 end
 
 ---------------------------------------------------------------- круги с порталами
 local skipUntil = {}
 
-local function pickCircle(texts, origin)
+local function pickCircle(texts)
 	local best, bestScore
-	for _, item in texts do
-		local current, max = item.text:match("^(%d+) ?/ ?(%d+)$")
-		current, max = tonumber(current), tonumber(max)
-		local dist = (item.pos - origin).Magnitude
-		if current and max <= 4 and current < max and dist < CIRCLE_RADIUS and os.clock() > (skipUntil[item.obj] or 0) then
-			-- Сначала круг на одного, потом пустые, потом с другими игроками.
-			local score = (max == 1 and 0 or 1000 + current * 1000 + max * 200) + dist
+	for number, pos in CIRCLES do
+		-- Счётчик "0/1" висит прямо над порталом. Если он ещё не подгрузился, портал считаем пустым.
+		local current, max, label = 0, number, nil
+		for _, item in texts do
+			local a, b = item.text:match("^(%d+) ?/ ?(%d+)$")
+			if a and flat(item.pos - pos).Magnitude < 10 then
+				current, max, label = tonumber(a), tonumber(b), item.obj
+			end
+		end
+		if current < max and os.clock() > (skipUntil[number] or 0) then
+			-- Сначала портал на одного, потом пустые, потом с другими игроками.
+			local score = max == 1 and 0 or 100 + current * 100 + max
 			if not best or score < bestScore then
-				best, bestScore = { item = item, max = max }, score
+				best, bestScore = { number = number, pos = pos, max = max, label = label }, score
 			end
 		end
 	end
@@ -471,17 +448,11 @@ local function pressStart()
 	waitUntil(45, inMatch)
 end
 
-local function useDoor(key, signText, nextArea, title, button, texts, root)
-	local sign = nearestText(texts, signText, root.Position, AREA_RADIUS)
-	if not savedPoint(key) and not sign then
-		status("Не вижу вход: " .. title .. ". Встань перед ним лицом к двери и нажми «" .. button .. "»")
+local function useDoor(door)
+	status("Иду: " .. door.title)
+	if not enterDoor(door) and running() then
+		status("Не получилось войти: " .. door.title .. ". Пробую ещё раз")
 		task.wait(2)
-		return
-	end
-	status("Иду: " .. title)
-	if not enterDoor(key, sign, root.Position, nextArea) and running() then
-		status("Не получилось войти: " .. title .. ". Встань перед дверью лицом к ней и нажми «" .. button .. "»")
-		task.wait(3)
 	end
 end
 
@@ -494,38 +465,32 @@ local function step()
 	if startButton() then return pressStart() end
 	local root = rootPart()
 	if not root then
-		areaHint = nil
 		status("Жду появления персонажа")
 		return task.wait(1)
 	end
 
-	local texts = worldTexts()
-	local area = currentArea(texts, root.Position)
-	if area == "main" then
-		return useDoor("lobby", "christmas lobby", "christmas", "Christmas Lobby", "Точка 1", texts, root)
-	elseif area == "christmas" then
-		return useDoor("endless", "endless", "endless", "Endless", "Точка 2", texts, root)
-	elseif area == "endless" then
-		local circle = pickCircle(texts, root.Position)
+	local area = currentArea(root.Position)
+	if DOORS[area] then return useDoor(DOORS[area]) end
+	if area == "endless" then
+		local circle = pickCircle(worldTexts())
 		if not circle then
 			status("Все порталы заняты, жду")
 			return task.wait(1)
 		end
 		status("Иду в портал на " .. circle.max)
-		local target = circle.item
 		local function taken()
-			local current = tonumber(textOf(target.obj):match("^(%d+)"))
+			local current = circle.label and tonumber(textOf(circle.label):match("^(%d+)"))
 			local now = rootPart()
 			-- Рядом с кругом счётчик может показывать уже нас самих.
-			return current ~= nil and current >= circle.max and now ~= nil and flat(now.Position - target.pos).Magnitude > 12
+			return current ~= nil and current >= circle.max and now ~= nil and flat(now.Position - circle.pos).Magnitude > 12
 		end
-		walkTo(target.pos, function() return startButton() ~= nil or taken() end)
+		walkTo(circle.pos, function() return startButton() ~= nil or taken() end)
 		if not waitUntil(4, function() return startButton() ~= nil or inMatch() end) then
-			skipUntil[target.obj] = os.clock() + 10
+			skipUntil[circle.number] = os.clock() + 10
 		end
 		return
 	end
-	status("Не понимаю, где персонаж. Нажми «Отчёт» и пришли его")
+	status(game.PlaceId == LOBBY_PLACE and "Не понимаю, где персонаж. Нажми «Отчёт» и пришли его" or "Жду начала матча")
 	task.wait(2)
 end
 
@@ -538,7 +503,7 @@ local function makeReport()
 	local root = rootPart()
 	local origin = root and root.Position or Vector3.new(0, 0, 0)
 	local texts = worldTexts()
-	add("PlaceId " .. game.PlaceId, "позиция " .. xyz(origin), "зона " .. tostring(currentArea(texts, origin)), "матч " .. tostring(inMatch()))
+	add("PlaceId " .. game.PlaceId, "позиция " .. xyz(origin), "зона " .. tostring(currentArea(origin)), "матч " .. tostring(inMatch()))
 	add("функции", "queue " .. tostring(queueTeleport ~= nil), "firesignal " .. tostring(firesignal ~= nil), "файлы " .. tostring(writefile ~= nil))
 	add("== ЖУРНАЛ")
 	for _, line in logLines do add(line) end
@@ -595,7 +560,7 @@ local function buildGui()
 
 	local screen = make("ScreenGui", { Name = "FNTD_GUI", ResetOnSpawn = false, DisplayOrder = 1000 }, parent)
 	local window = make("Frame", {
-		Size = UDim2.fromOffset(250, 262), Position = UDim2.new(0.5, -125, 0, 6),
+		Size = UDim2.fromOffset(250, 220), Position = UDim2.new(0.5, -125, 0, 6),
 		BackgroundColor3 = Color3.fromRGB(24, 26, 34), Active = true, ClipsDescendants = true,
 	}, screen)
 	round(window)
@@ -617,7 +582,7 @@ local function buildGui()
 	}, window)
 
 	statusLabel = make("TextLabel", {
-		Text = lastStatus or "", Size = UDim2.fromOffset(230, 50), Position = UDim2.fromOffset(10, 206),
+		Text = lastStatus or "", Size = UDim2.fromOffset(230, 50), Position = UDim2.fromOffset(10, 164),
 		BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(200, 205, 220), TextSize = 13, Font = Enum.Font.Gotham,
 		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
 	}, window)
@@ -647,23 +612,16 @@ local function buildGui()
 	naughty = button("Naughty", 10, 80, 112, function() setMode("Naughty") end)
 	nice = button("Nice", 128, 80, 112, function() setMode("Nice") end)
 
-	local function savePoint(key, name)
-		local root = rootPart()
-		if not root then return end
-		local pos, look = root.Position, flat(root.CFrame.LookVector)
-		look = look.Magnitude > 0.1 and look.Unit or look
-		cfg.points[key] = { place = game.PlaceId, x = pos.X, y = pos.Y, z = pos.Z, lx = look.X, lz = look.Z }
+	local sound
+	local function showSound() sound.Text = cfg.mute and "Звук: выкл" or "Звук: вкл" end
+	sound = button("", 10, 122, 112, function()
+		cfg.mute = not cfg.mute
 		saveCfg()
-		status(name .. " сохранена")
-	end
-	button("Точка 1: Lobby", 10, 122, 112, function() savePoint("lobby", "Точка 1") end).TextSize = 12
-	button("Точка 2: Endless", 128, 122, 112, function() savePoint("endless", "Точка 2") end).TextSize = 12
-	button("Сброс точек", 10, 164, 112, function()
-		cfg.points = {}
-		saveCfg()
-		status("Точки удалены")
+		applySound()
+		showSound()
 	end)
-	button("Отчёт", 128, 164, 112, function()
+	showSound()
+	button("Отчёт", 128, 122, 112, function()
 		local ok, err = pcall(makeReport)
 		if not ok then status("Ошибка отчёта: " .. tostring(err)) end
 	end)
@@ -672,7 +630,7 @@ local function buildGui()
 	local fold
 	fold = button("–", 212, 4, 30, function()
 		folded = not folded
-		window.Size = UDim2.fromOffset(250, folded and 36 or 262)
+		window.Size = UDim2.fromOffset(250, folded and 36 or 220)
 		fold.Text = folded and "+" or "–"
 	end)
 	fold.Size = UDim2.fromOffset(30, 28)
@@ -699,6 +657,7 @@ local function buildGui()
 end
 
 buildGui()
+applySound()
 if not canResume then
 	status("Экзекутор не продолжит скрипт сам после загрузки матча: положи файл в папку autoexec")
 else

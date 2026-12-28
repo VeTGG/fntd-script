@@ -42,14 +42,14 @@ shared_.FNTD_RUN = runId
 local function alive() return shared_.FNTD_RUN == runId end
 
 ---------------------------------------------------------------- настройки
-local cfg = { enabled = false, mode = "Nice", mute = true }
+local cfg = { enabled = false, mode = "Naughty", mute = true }
 
 local function loadCfg()
 	if not (isfile and readfile and isfile(FILE_CFG)) then return end
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(FILE_CFG)) end)
 	if ok and type(data) == "table" then
 		cfg.enabled = data.enabled == true
-		cfg.mode = data.mode == "Naughty" and "Naughty" or "Nice"
+		cfg.mode = data.mode == "Nice" and "Nice" or "Naughty"
 		cfg.mute = data.mute ~= false
 	end
 end

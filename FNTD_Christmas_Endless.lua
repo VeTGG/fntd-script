@@ -875,13 +875,13 @@ local function playAgain()
 	match = nil
 	profit.matches += 1
 	saveProfit()
-	status("Матч окончен, иду в лобби за наградами")
-	-- Печеньки и подарки игра начисляет только при входе в лобби, поэтому повтор на месте не нажимаем.
-	RS.Remotes.Main.Leave:FireServer()
-	if waitUntil(25, function() return not finished() end) then return end
-	status("В лобби не пустило, начинаю новый матч")
+	status("Матч окончен, начинаю новый")
+	-- Награды не пропадают: игра копит их и выдаёт при следующем входе в лобби.
 	press(function() return finished() and playerGui.Completed.PlayAgain.Yes or nil end, function() return not finished() end)
-	waitUntil(20, function() return not finished() end)
+	if waitUntil(25, function() return not finished() end) then return end
+	status("Новый матч не начался, захожу через лобби")
+	RS.Remotes.Main.Leave:FireServer()
+	waitUntil(25, function() return not finished() end)
 end
 
 ---------------------------------------------------------------- шаги

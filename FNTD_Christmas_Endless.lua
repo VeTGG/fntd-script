@@ -85,7 +85,7 @@ local function alive() return shared_.FNTD_RUN == runId end
 ---------------------------------------------------------------- настройки
 local cfg = {
 	enabled = false, mode = "Naughty", build = BUILDS[1].name,
-	mute = true, speed = true, skip = true, rejoin = true, restart = true, site = true, web = "",
+	mute = true, speed = true, skip = true, rejoin = true, restart = true, site = true, light = true, web = "",
 }
 
 local function readJson(file)
@@ -103,7 +103,7 @@ end
 local function loadCfg()
 	local data = readJson(FILE_CFG) or {}
 	cfg.enabled = data.enabled == true
-	for _, key in { "mute", "speed", "skip", "rejoin", "restart", "site" } do
+	for _, key in { "mute", "speed", "skip", "rejoin", "restart", "site", "light" } do
 		if data[key] ~= nil then cfg[key] = data[key] == true end
 	end
 	if type(data.web) == "string" then cfg.web = data.web end
@@ -135,6 +135,14 @@ local function applySound()
 			settings.MasterVolume = savedVolume or 0.5
 		end
 	end)
+end
+
+---------------------------------------------------------------- лёгкий режим
+-- Без 3D-картинки и с низкой частотой кадров копия меньше грузит телефон. Окна и кнопки игры остаются.
+local LIGHT_FPS, FULL_FPS = 15, 60
+local function applyLight()
+	pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(not cfg.light) end)
+	if setfpscap then pcall(setfpscap, cfg.light and LIGHT_FPS or FULL_FPS) end
 end
 
 ---------------------------------------------------------------- журнал и статус
@@ -1254,7 +1262,7 @@ local function buildGui()
 
 	-- Настройки
 	local options = make("ScrollingFrame", {
-		Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(WIDTH, HEIGHT - 82), CanvasSize = UDim2.fromOffset(0, 292),
+		Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(WIDTH, HEIGHT - 82), CanvasSize = UDim2.fromOffset(0, 328),
 		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
 	}, pages["Настройки"])
 	local function option(row, text, key, changed)
@@ -1280,7 +1288,8 @@ local function buildGui()
 	option(4, "Автозаход после вылета", "rejoin")
 	option(5, "Новый матч после 190-й волны", "restart")
 	option(6, "Отправлять цифры на сайт", "site")
-	button(options, "Скопировать ссылку на сайт", 10, 216, 278, 30, COLORS.red, function()
+	option(7, "Лёгкий режим, без картинки", "light", applyLight)
+	button(options, "Скопировать ссылку на сайт", 10, 252, 278, 30, COLORS.red, function()
 		local copy = setclipboard or toclipboard
 		if copy and pcall(copy, siteLink()) then
 			status("Ссылка на сайт скопирована. Первые цифры появятся через несколько минут")
@@ -1289,7 +1298,7 @@ local function buildGui()
 		end
 		show("Фарм")
 	end)
-	button(options, "Отчёт для настройки", 10, 252, 278, 30, COLORS.card, function()
+	button(options, "Отчёт для настройки", 10, 288, 278, 30, COLORS.card, function()
 		local ok, err = pcall(makeReport)
 		if not ok then status("Ошибка отчёта: " .. tostring(err)) end
 	end)
@@ -1327,6 +1336,7 @@ end
 
 buildGui()
 applySound()
+applyLight()
 if not canResume then
 	status("Экзекутор не продолжит скрипт сам после загрузки матча: положи файл в папку autoexec")
 else
